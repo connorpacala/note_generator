@@ -3,3 +3,11 @@ __pycache__/
 *.py[cod]
 .env
 .pytest_cache/
+
+# Patient data. Completed forms and saved notes must never be committed.
+# Only the fake-patient files in samples/ are tracked.
+*.pdf
+*.txt
+!requirements.txt
+!samples/*.pdf
+!samples/*.txt

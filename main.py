@@ -44,6 +44,11 @@ DEFAULT_PORT = 11434
 # Context window for each request, in tokens. Set explicitly so a long form and
 # note are not cut off by a smaller server default.
 CONTEXT_TOKENS = 8192
+# Room kept in the context window for the note the model writes.
+NOTE_TOKENS = 2048
+# Low estimate of characters per token for English clinical text (measured
+# near 4), so the prompt size is overestimated and not underestimated.
+CHARS_PER_TOKEN = 3
 # Hostnames are mapped to literal loopback addresses so DNS or /etc/hosts
 # cannot point the request at another machine.
 _LOOPBACK_URLS = {
@@ -203,8 +208,33 @@ def ensure_local_model(host: str, model: str) -> None:
         raise RuntimeError(message)
 
 
+def ensure_prompt_fits(user_prompt: str) -> None:
+    """Raise when the prompt may not fit in the context window.
+
+    Ollama drops the start of a prompt that is too long and still reports a
+    normal finish, so the instructions and first form entries would be lost
+    without any error.
+    """
+    estimated = (len(SYSTEM_PROMPT) + len(user_prompt)) // CHARS_PER_TOKEN + 1
+    if estimated + NOTE_TOKENS > CONTEXT_TOKENS:
+        raise RuntimeError(
+            "The form has too much text for the local model to read in one pass. "
+            "Shorten the longest narrative fields and try again."
+        )
+
+
+def _ollama_error(exc: urllib.error.HTTPError) -> str:
+    """Return the error text Ollama sent with a failed request, or an empty string."""
+    try:
+        detail = json.loads(exc.read().decode("utf-8", "replace")).get("error", "")
+    except (OSError, ValueError, AttributeError):
+        return ""
+    return " ".join(str(detail).split())[:300]
+
+
 def generate_from_prompt(user_prompt: str) -> str:
     """Send prompt text to the local model and return the draft note."""
+    ensure_prompt_fits(user_prompt)
     host, model = model_settings()
     ensure_local_model(host, model)
     payload = {
@@ -218,6 +248,11 @@ def generate_from_prompt(user_prompt: str) -> str:
     }
     try:
         body = _post_json(host, "/api/chat", payload, timeout=300)
+    except urllib.error.HTTPError as exc:
+        detail = _ollama_error(exc) or f"HTTP {exc.code}"
+        raise RuntimeError(
+            f"The local model {model} could not draft the note. Ollama reported: {detail}"
+        ) from exc
     except (urllib.error.URLError, OSError, ValueError) as exc:
         raise RuntimeError(
             "Could not generate a note with the local model "

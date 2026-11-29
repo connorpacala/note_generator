@@ -140,6 +140,7 @@ Some things outside this app can still move text off the machine:
 
 - **Copy** puts the note on the clipboard. On a Mac with Handoff turned on, Universal Clipboard can sync it to your other Apple devices.
 - Browser extensions with access to all sites can read the upload page.
+- This folder is a git repository. `.gitignore` skips `*.pdf` and `*.txt` outside `samples/`, so a completed form or a note saved here is not committed by accident. Save notes as `.txt`, or outside this folder.
 - A note saved with `-o` sits wherever you save it. A folder synced by iCloud Drive, OneDrive, or Dropbox uploads it.
 
 ## Choose a different local model
@@ -194,6 +195,8 @@ A follow-up note is a SOAP draft: Subjective, Objective, Assessment, and Plan. A
 | is an Ollama cloud model | Set `NOTE_MODEL` to a downloaded model such as `llama3.1:8b`. |
 | Unknown note template | Use `--template followup` or `--template initial`. |
 | stopped before the note was finished | The form and note did not fit in the model's context window. Remove text that does not belong in the note, or try a larger model. |
+| The form has too much text | The form would not fit in the model's context window, so the start of it would be dropped. Shorten the longest narrative fields. |
+| could not draft the note. Ollama reported: ... | Ollama failed while writing the note. The text after "Ollama reported" is its own error. If it mentions memory, use a smaller model such as `llama3.2:3b`. |
 | This PDF matches the ... form, but the ... template is selected | Pick the template that matches the visit and generate again, or keep the draft if the template is right. |
 
 ## Run the tests

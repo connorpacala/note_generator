@@ -5,6 +5,7 @@ The local model is never called. Calls to Ollama are replaced with stubs.
 
 from __future__ import annotations
 
+import io
 import json
 import re
 import threading
@@ -163,6 +164,38 @@ class ModelTests(unittest.TestCase):
     def test_finished_note_is_returned(self):
         note = self._generate({"done_reason": "stop", "message": {"content": " note "}})
         self.assertEqual(note, "note")
+
+    def test_prompt_too_long_for_context_is_refused_before_any_request(self):
+        too_long = "x" * (main.CONTEXT_TOKENS * main.CHARS_PER_TOKEN)
+        with mock.patch.object(main, "ensure_local_model") as check, mock.patch.object(
+            main, "_post_json"
+        ) as post:
+            with self.assertRaises(RuntimeError) as raised:
+                main.generate_from_prompt(too_long)
+        self.assertIn("too much text", str(raised.exception))
+        check.assert_not_called()
+        post.assert_not_called()
+
+    def test_sample_prompts_fit_the_context(self):
+        for template in TEMPLATES.values():
+            entries = read_completed_fields(SAMPLE_PDF, template=template)
+            main.ensure_prompt_fits(build_form_prompt(entries, template))
+
+    def test_ollama_error_text_is_shown(self):
+        error = urllib.error.HTTPError(
+            "http://127.0.0.1:11434/api/chat",
+            500,
+            "Internal Server Error",
+            {},
+            io.BytesIO(b'{"error": "model requires more system memory than is available"}'),
+        )
+        with mock.patch.object(main, "ensure_local_model"), mock.patch.object(
+            main, "_post_json", side_effect=error
+        ):
+            with self.assertRaises(RuntimeError) as raised:
+                main.generate_from_prompt("prompt")
+        self.assertIn("more system memory", str(raised.exception))
+        self.assertNotIn("ollama pull", str(raised.exception))
 
     def test_generate_note_from_pdf_uses_template(self):
         with mock.patch.object(main, "generate_from_prompt", return_value="note") as generate:
