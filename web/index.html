@@ -325,6 +325,78 @@
       border: 1.5px solid var(--teal);
     }
 
+    .template-picker {
+      min-width: 0;
+      margin: 0 0 0.9rem;
+      padding: 0;
+      border: 0;
+    }
+
+    .template-picker legend {
+      margin-bottom: 0.45rem;
+      padding: 0;
+      color: var(--muted);
+      font-size: 0.9rem;
+      font-weight: 650;
+    }
+
+    .segments {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0.3rem;
+      padding: 0.3rem;
+      background: #f7f4ee;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+    }
+
+    .segment {
+      position: relative;
+      display: block;
+    }
+
+    .segment input {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      opacity: 0;
+      cursor: pointer;
+    }
+
+    .segment span {
+      display: block;
+      padding: 0.6rem 0.8rem;
+      border-radius: 9px;
+      color: var(--muted);
+      font-weight: 650;
+      text-align: center;
+    }
+
+    .segment input:hover:not(:checked):not(:disabled) + span { color: var(--teal); }
+
+    .segment input:checked + span {
+      background: var(--teal);
+      color: #f7f4ee;
+    }
+
+    .segment input:focus-visible + span {
+      outline: 2px solid var(--teal);
+      outline-offset: 2px;
+    }
+
+    .segment input:disabled { cursor: not-allowed; }
+    .segment input:disabled + span { opacity: 0.55; }
+
+    .notice {
+      margin: 0.75rem 0 0;
+      padding: 0.8rem 0.9rem;
+      color: #6b4e1d;
+      background: #f8f0e0;
+      border-radius: 12px;
+    }
+
     .footnote {
       margin: 0.75rem 0 0;
       color: var(--muted);
@@ -338,13 +410,27 @@
   <main>
     <p class="eyebrow">On this computer</p>
     <h1>Clinical note generator</h1>
-    <p class="lede">Upload a completed follow-up PDF. The draft SOAP note is written on this computer for you to review, edit, and sign.</p>
+    <p class="lede" id="lede">Upload a completed follow-up PDF. The draft SOAP note is written on this computer for you to review, edit, and sign.</p>
     <p id="status" class="status" role="status">
       <span class="dot" aria-hidden="true"></span>
       <span id="status-text">Checking the local model…</span>
     </p>
 
-    <section class="panel" aria-label="Upload follow-up PDF">
+    <section class="panel" aria-label="Upload encounter PDF">
+      <fieldset class="template-picker" id="template-picker">
+        <legend>Note template</legend>
+        <div class="segments">
+          <label class="segment">
+            <input type="radio" name="template" value="initial">
+            <span>Initial evaluation</span>
+          </label>
+          <label class="segment">
+            <input type="radio" name="template" value="followup" checked>
+            <span>Follow-up</span>
+          </label>
+        </div>
+      </fieldset>
+
       <label class="dropzone" id="dropzone">
         <input id="file" type="file" accept=".pdf,application/pdf">
         <svg class="icon" viewBox="0 0 48 48" aria-hidden="true">
@@ -368,15 +454,16 @@
       <button class="generate" id="generate" type="button" disabled>Generate SOAP note</button>
       <p class="progress" id="progress" hidden>
         <span class="spinner" aria-hidden="true"></span>
-        <span>Reading the form and drafting the note on this computer. The first note after a restart can take about a minute.</span>
+        <span id="progress-text">Reading the form and drafting the note on this computer. The first note after a restart can take about a minute.</span>
       </p>
     </section>
 
     <section class="result" id="result" hidden aria-live="polite">
       <div class="result-bar">
-        <h2>Draft SOAP note</h2>
+        <h2 id="result-title">Draft SOAP note</h2>
         <button class="copy" id="copy" type="button">Copy</button>
       </div>
+      <p class="notice" id="warning" role="alert" hidden></p>
       <div class="note" id="note"></div>
       <p class="footnote">Review and edit this draft before you sign it. This program does not sign the note.</p>
     </section>
@@ -399,6 +486,27 @@
     const copyButton = document.getElementById("copy");
     const status = document.getElementById("status");
     const statusText = document.getElementById("status-text");
+    const lede = document.getElementById("lede");
+    const progressText = document.getElementById("progress-text");
+    const resultTitle = document.getElementById("result-title");
+    const warningBox = document.getElementById("warning");
+    const templateInputs = Array.from(document.querySelectorAll('input[name="template"]'));
+
+    // Page wording for each note template. The ids match note_templates.py.
+    const TEMPLATE_COPY = {
+      initial: {
+        lede: "Upload a completed intake PDF. The draft initial evaluation is written on this computer for you to review, edit, and sign.",
+        drop: "Drop the intake PDF here",
+        button: "Generate initial evaluation",
+        progress: "Reading the form and drafting the evaluation on this computer. The first note after a restart can take about a minute.",
+      },
+      followup: {
+        lede: "Upload a completed follow-up PDF. The draft SOAP note is written on this computer for you to review, edit, and sign.",
+        drop: "Drop the follow-up PDF here",
+        button: "Generate SOAP note",
+        progress: "Reading the form and drafting the note on this computer. The first note after a restart can take about a minute.",
+      },
+    };
 
     let selected = null;
     let busy = false;
@@ -437,6 +545,13 @@
           note.appendChild(title);
           return;
         }
+        const marked = trimmed.match(/^#{1,3}\s+(.+?)\s*#*$/);
+        if (marked && marked[1].length < 80) {
+          const title = document.createElement("h3");
+          title.textContent = marked[1].replace(/\*\*/g, "").replace(/:$/, "");
+          note.appendChild(title);
+          return;
+        }
         const bullet = trimmed.match(/^([-*+]|\u2022)\s+(.*)$/);
         const paragraph = document.createElement("p");
         if (bullet) paragraph.className = /^[ \t]/.test(line) ? "bullet nested" : "bullet";
@@ -446,7 +561,25 @@
     }
 
     function plainNote(text) {
-      return text.replace(/\*\*/g, "").replace(/^[ \t]*[*+-] /gm, "- ").trim();
+      return text
+        .replace(/\*\*/g, "")
+        .replace(/^[ \t]*#{1,3}[ \t]+(.*?)[ \t]*#*[ \t]*$/gm, "$1")
+        .replace(/^[ \t]*[*+-] /gm, "- ")
+        .trim();
+    }
+
+    function selectedTemplate() {
+      const checked = templateInputs.find((input) => input.checked);
+      return checked ? checked.value : "followup";
+    }
+
+    function templateCopy() {
+      return TEMPLATE_COPY[selectedTemplate()] || TEMPLATE_COPY.followup;
+    }
+
+    function showWarning(message) {
+      warningBox.hidden = !message;
+      warningBox.textContent = message || "";
     }
 
     function isPdf(file) {
@@ -476,12 +609,27 @@
       } else {
         fileName.textContent = "";
         fileMeta.textContent = "";
-        dropTitle.textContent = "Drop the follow-up PDF here";
+        dropTitle.textContent = templateCopy().drop;
         dropHint.textContent = "or click to choose a file";
       }
       generateButton.disabled = !hasFile || busy;
       removeButton.disabled = busy;
+      templateInputs.forEach((input) => {
+        input.disabled = busy;
+      });
     }
+
+    function renderTemplate() {
+      const copy = templateCopy();
+      lede.textContent = copy.lede;
+      progressText.textContent = copy.progress;
+      if (!busy) generateButton.textContent = copy.button;
+      renderFile();
+    }
+
+    templateInputs.forEach((input) => {
+      input.addEventListener("change", renderTemplate);
+    });
 
     function setFile(file) {
       showError("");
@@ -546,6 +694,7 @@
       busy = true;
       showError("");
       result.hidden = true;
+      showWarning("");
       rawNote = "";
       note.replaceChildren();
       progress.hidden = false;
@@ -554,7 +703,8 @@
       renderFile();
 
       const body = new FormData();
-      body.append("pdf", selected, selected.name || "followup.pdf");
+      body.append("template", selectedTemplate());
+      body.append("pdf", selected, selected.name || "encounter.pdf");
       try {
         const response = await fetch("/generate", { method: "POST", body });
         let data = {};
@@ -567,6 +717,8 @@
           showError(data.error || "Could not generate a note from that PDF.");
           return;
         }
+        resultTitle.textContent = data.note_title || "Draft note";
+        showWarning(data.warning);
         renderNote(data.note);
         result.hidden = false;
         result.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -575,11 +727,13 @@
       } finally {
         busy = false;
         progress.hidden = true;
-        generateButton.textContent = "Generate SOAP note";
+        generateButton.textContent = templateCopy().button;
         generateButton.removeAttribute("aria-busy");
         renderFile();
       }
     });
+
+    renderTemplate();
 
     copyButton.addEventListener("click", async () => {
       const text = plainNote(rawNote);

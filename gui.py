@@ -1,4 +1,4 @@
-"""Local page for drafting a SOAP note from a follow-up PDF.
+"""Local page for drafting a clinical note from a completed encounter PDF.
 
 The page is served only on this computer. Encounter text is not sent anywhere
 except the local Ollama model used by main.generate_note_from_pdf.
@@ -12,6 +12,7 @@ import json
 import sys
 import threading
 import webbrowser
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -25,10 +26,13 @@ from main import (
     model_is_installed,
     model_settings,
 )
+from note_templates import DEFAULT_TEMPLATE, TEMPLATES
 
 
 DEFAULT_PORT = 8765
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+# Template ids are short words. A longer value is rejected before it is decoded.
+MAX_TEMPLATE_BYTES = 64
 _PAGE_PATH = Path(__file__).resolve().parent / "web" / "index.html"
 _generate_lock = threading.Lock()
 # The page may only talk to this server and may not load anything from the web.
@@ -138,13 +142,22 @@ def _safe_pdf_name(filename: str) -> str:
             cleaned.append("_")
     safe = "".join(cleaned).strip(" .")
     if not safe.lower().endswith(".pdf"):
-        safe = (safe or "followup") + ".pdf"
+        safe = (safe or "encounter") + ".pdf"
     return safe[:120]
 
 
-def extract_uploaded_pdf(content_type: str, body: bytes) -> tuple[str, bytes]:
-    """Return the uploaded filename and PDF bytes from a multipart body."""
+@dataclass(frozen=True)
+class UploadPart:
+    """One field from a multipart upload."""
+
+    filename: str
+    data: bytes
+
+
+def parse_multipart(content_type: str, body: bytes) -> dict[str, UploadPart]:
+    """Return every named field in a multipart body. A repeated field name is rejected."""
     marker = b"--" + _boundary(content_type)
+    parts: dict[str, UploadPart] = {}
     for chunk in body.split(marker):
         if chunk.startswith(b"\r\n"):
             chunk = chunk[2:]
@@ -161,13 +174,38 @@ def extract_uploaded_pdf(content_type: str, body: bytes) -> tuple[str, bytes]:
         if not found:
             continue
         parameters = _disposition_parameters(header_blob.decode("utf-8", "replace"))
-        if parameters["name"] != "pdf" and not parameters["filename"]:
+        field = parameters["name"]
+        if not field and not parameters["filename"]:
             continue
-        filename = parameters["filename"] or "followup.pdf"
-        if not data.lstrip().startswith(b"%PDF"):
-            raise ValueError("That file does not look like a PDF.")
-        return _safe_pdf_name(filename), data
-    raise ValueError("Choose a follow-up PDF first.")
+        if field in parts:
+            raise ValueError("The upload could not be read.")
+        parts[field] = UploadPart(parameters["filename"], data)
+    return parts
+
+
+def read_upload(content_type: str, body: bytes) -> tuple[str, bytes, str]:
+    """Return the PDF's safe filename, its bytes, and the note template id from an upload.
+
+    The PDF is the "pdf" field, or else the first field with a filename. A
+    missing "template" field means the default template.
+    """
+    parts = parse_multipart(content_type, body)
+    pdf = parts.get("pdf") or next((part for part in parts.values() if part.filename), None)
+    if pdf is None:
+        raise ValueError("Choose a completed PDF first.")
+    if not pdf.data.lstrip().startswith(b"%PDF"):
+        raise ValueError("That file does not look like a PDF.")
+    filename = _safe_pdf_name(pdf.filename or "encounter.pdf")
+
+    template_part = parts.get("template")
+    if template_part is None:
+        return filename, pdf.data, DEFAULT_TEMPLATE
+    template_id = ""
+    if len(template_part.data) <= MAX_TEMPLATE_BYTES:
+        template_id = template_part.data.decode("utf-8", "replace").strip()
+    if template_id not in TEMPLATES:
+        raise ValueError("Unknown note template. Choose one of: %s." % ", ".join(TEMPLATES))
+    return filename, pdf.data, template_id
 
 
 class NoteRequestHandler(BaseHTTPRequestHandler):
@@ -217,14 +255,14 @@ class NoteRequestHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": "The upload could not be read."})
             return
         if length <= 0:
-            self._send_json(400, {"error": "Choose a follow-up PDF first."})
+            self._send_json(400, {"error": "Choose a completed PDF first."})
             return
         if length > MAX_UPLOAD_BYTES:
             self._send_json(400, {"error": "That PDF is larger than 20 MB."})
             return
         body = self.rfile.read(length)
         try:
-            filename, data = extract_uploaded_pdf(self.headers.get("Content-Type", ""), body)
+            filename, data, template_id = read_upload(self.headers.get("Content-Type", ""), body)
         except ValueError as exc:
             self._send_json(400, {"error": str(exc)})
             return
@@ -236,14 +274,14 @@ class NoteRequestHandler(BaseHTTPRequestHandler):
             )
             return
         try:
-            note = generate_note_from_pdf(data, name=filename)
+            draft = generate_note_from_pdf(data, name=filename, template=template_id)
         except (FileNotFoundError, ValueError, RuntimeError) as exc:
             self._send_json(400, {"error": str(exc)})
             return
         except PyPdfError:
             self._send_json(
                 400,
-                {"error": "Could not read that PDF. Use a completed fillable follow-up form."},
+                {"error": "Could not read that PDF. Use a completed fillable encounter form."},
             )
             return
         except Exception as exc:
@@ -254,7 +292,15 @@ class NoteRequestHandler(BaseHTTPRequestHandler):
             )
             return
         else:
-            self._send_json(200, {"note": note})
+            self._send_json(
+                200,
+                {
+                    "note": draft.text,
+                    "template": draft.template,
+                    "note_title": TEMPLATES[draft.template].note_title,
+                    "warning": draft.warning,
+                },
+            )
         finally:
             _generate_lock.release()
 

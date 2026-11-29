@@ -24,7 +24,8 @@ from urllib.parse import urlparse
 
 from pypdf.errors import PyPdfError
 
-from pdf_form import build_form_prompt, read_completed_fields
+from note_templates import DEFAULT_TEMPLATE, TEMPLATES, get_template
+from pdf_form import build_form_prompt, read_form
 
 
 NOTE_SECTIONS = (
@@ -40,6 +41,9 @@ NOTE_SECTIONS = (
 DEFAULT_HOST = "http://127.0.0.1:11434"
 DEFAULT_MODEL = "llama3.1:8b"
 DEFAULT_PORT = 11434
+# Context window for each request, in tokens. Set explicitly so a long form and
+# note are not cut off by a smaller server default.
+CONTEXT_TOKENS = 8192
 # Hostnames are mapped to literal loopback addresses so DNS or /etc/hosts
 # cannot point the request at another machine.
 _LOOPBACK_URLS = {
@@ -67,6 +71,15 @@ SYSTEM_PROMPT = (
     "Write in professional clinical language. "
     "The clinician will review and sign the note."
 )
+
+
+@dataclass(frozen=True)
+class DraftNote:
+    """A drafted note, the template used, and any warning about the form."""
+
+    text: str
+    template: str
+    warning: str = ""
 
 
 @dataclass
@@ -201,7 +214,7 @@ def generate_from_prompt(user_prompt: str) -> str:
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": user_prompt},
         ],
-        "options": {"temperature": 0.2},
+        "options": {"temperature": 0.2, "num_ctx": CONTEXT_TOKENS},
     }
     try:
         body = _post_json(host, "/api/chat", payload, timeout=300)
@@ -210,6 +223,11 @@ def generate_from_prompt(user_prompt: str) -> str:
             "Could not generate a note with the local model "
             f"{model} at {host}. Start Ollama and run: ollama pull {model}"
         ) from exc
+    if body.get("done_reason") == "length":
+        raise RuntimeError(
+            f"The local model {model} stopped before the note was finished. "
+            "The form may be too long for the model's context window."
+        )
     content = body.get("message", {}).get("content", "")
     if not content.strip():
         raise RuntimeError(f"The local model {model} returned an empty note.")
@@ -221,13 +239,23 @@ def generate_note(encounter: Encounter) -> str:
     return generate_from_prompt(build_prompt(encounter))
 
 
-def generate_note_from_pdf(source: str | Path | bytes, name: str | None = None) -> str:
+def generate_note_from_pdf(
+    source: str | Path | bytes,
+    name: str | None = None,
+    template: str = DEFAULT_TEMPLATE,
+) -> DraftNote:
     """Read a completed fillable PDF, from a path or its bytes, and draft a note.
+
+    template is a note template id, such as "followup" or "initial". An
+    unknown id raises ValueError before the PDF is read.
 
     The local model cannot accept a PDF upload, so completed form fields are
     read on this machine and included in the prompt.
     """
-    return generate_from_prompt(build_form_prompt(read_completed_fields(source, name)))
+    selected = get_template(template)
+    reading = read_form(source, name, selected)
+    text = generate_from_prompt(build_form_prompt(reading.entries, selected))
+    return DraftNote(text=text, template=selected.id, warning=reading.warning)
 
 
 def _print_status() -> None:
@@ -236,7 +264,7 @@ def _print_status() -> None:
     print("Clinical note generator")
     print(f"Local model: {model}")
     print(f"Local host: {host}")
-    print("Usage: python main.py path\\to\\encounter.pdf")
+    print("Usage: python main.py path\\to\\encounter.pdf [--template %s]" % "|".join(sorted(TEMPLATES)))
     try:
         installed = list_local_models(host)
     except RuntimeError as exc:
@@ -268,6 +296,13 @@ def main(argv: list[str] | None = None) -> None:
         help="Path to a completed fillable encounter PDF",
     )
     parser.add_argument(
+        "-t",
+        "--template",
+        choices=sorted(TEMPLATES),
+        default=DEFAULT_TEMPLATE,
+        help=f"Note template (default: {DEFAULT_TEMPLATE})",
+    )
+    parser.add_argument(
         "-o",
         "--output",
         help="Write the draft note to this file",
@@ -283,17 +318,20 @@ def main(argv: list[str] | None = None) -> None:
 
     pdf_path = Path(args.pdf)
     try:
-        note = generate_note_from_pdf(pdf_path)
+        draft = generate_note_from_pdf(pdf_path, template=args.template)
     except (FileNotFoundError, ValueError, RuntimeError) as exc:
         print(exc, file=sys.stderr)
         raise SystemExit(1) from exc
     except PyPdfError as exc:
         print(
-            f"Could not read {pdf_path.name}. Use a completed fillable follow-up form.",
+            f"Could not read {pdf_path.name}. Use a completed fillable encounter form.",
             file=sys.stderr,
         )
         raise SystemExit(1) from exc
 
+    if draft.warning:
+        print(f"Warning: {draft.warning}", file=sys.stderr)
+    note = draft.text
     if args.output:
         output_path = Path(args.output)
         output_path.write_text(note + "\n", encoding="utf-8")

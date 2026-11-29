@@ -1,6 +1,6 @@
 # Clinical note generator
 
-This program drafts a psychiatric medication-management SOAP note from a completed fillable PDF. A local model writes the draft on this computer. The clinician reviews, edits, and signs it.
+This program drafts a psychiatric clinical note from a completed fillable PDF. It has two note templates: a medication-management SOAP note for follow-up visits (the default) and an initial psychiatric evaluation. A local model writes the draft on this computer. The clinician reviews, edits, and signs it.
 
 The model is [Ollama](https://ollama.com/download), listening only at `http://127.0.0.1:11434`. The app refuses any other host, so encounter text is not sent to a cloud model API. Running locally is one safeguard for protected health information. It does not by itself make a clinic HIPAA compliant. Store notes, control access, and handle devices under your own policies.
 
@@ -11,7 +11,7 @@ The default model is text-only, so the PDF is not uploaded. The app reads comple
 - Python 3.9 or newer
 - [Ollama](https://ollama.com/download) for Windows or macOS
 - About 8 GB of free disk space for the default model
-- A completed copy of the psychiatric medication-management follow-up SOAP form, or the included sample at `samples/sample-followup.pdf`
+- A completed copy of the psychiatric medication-management follow-up SOAP form, or the included sample at `samples/sample-followup.pdf`. See [Note templates](#note-templates) for initial evaluations.
 
 Memory:
 
@@ -112,6 +112,12 @@ The draft is printed in the terminal. To also save it:
 python main.py "C:\path\to\completed-form.pdf" -o note.txt
 ```
 
+For an initial evaluation, add `--template initial`:
+
+```powershell
+python main.py "C:\path\to\completed-form.pdf" --template initial
+```
+
 The first note after a restart is slower because Ollama loads the model. Later notes are faster. On a GPU, a note is often ready in well under a minute.
 
 ## Use the upload page instead of the terminal
@@ -120,7 +126,7 @@ The first note after a restart is slower because Ollama loads the model. Later n
 python gui.py
 ```
 
-This opens a page in your browser at `http://127.0.0.1:8765/`. Drop the completed follow-up PDF on the page, or click to choose it, then press **Generate SOAP note**. The draft appears below with a **Copy** button. Press Ctrl+C in the terminal to stop the page.
+This opens a page in your browser at `http://127.0.0.1:8765/`. Choose **Initial evaluation** or **Follow-up** at the top, drop the completed PDF on the page or click to choose it, then press the generate button. The page opens on **Follow-up** each time. The draft appears below with a **Copy** button. Press Ctrl+C in the terminal to stop the page.
 
 The page is served only to this computer. The uploaded PDF is read in memory and is not saved to disk. The page refuses requests from other websites and cannot load anything from the internet.
 
@@ -156,9 +162,22 @@ python main.py "/path/to/completed-form.pdf"
 
 `OLLAMA_HOST` defaults to `http://127.0.0.1:11434`. The only accepted hosts are `127.0.0.1`, `localhost`, and `::1`. A remote address is rejected, and so is `0.0.0.0`.
 
+## Note templates
+
+| Template | `--template` | Note |
+| --- | --- | --- |
+| Follow-up (default) | `followup` | Medication-management SOAP note: Subjective, Objective, Assessment, and Plan |
+| Initial evaluation | `initial` | Initial psychiatric evaluation, from identifying information and history through diagnoses and treatment plan |
+
+Templates are defined in `note_templates.py`. Each one sets the instructions given to the model and the PDF fields it knows how to label.
+
+**The initial evaluation template does not have its own form yet.** Until an intake PDF exists, its filled fields are passed to the model under "Other", labeled with their field names, and sections without entries are marked "Not documented." The section list should be checked against your clinic's and payers' documentation requirements.
+
+If the uploaded PDF looks like the other template's form, for example the follow-up form with **Initial evaluation** selected, the draft is still written and a warning is shown above it. In the terminal, the warning is printed before the note.
+
 ## What the draft contains
 
-The note is a SOAP draft: Subjective, Objective, Assessment, and Plan. The model is instructed to use only the completed fields, keep checked safety negatives, and say a section was not documented when nothing was entered for it. Clinician name and signed date appear only when those fields were filled in. The program does not sign the note.
+A follow-up note is a SOAP draft: Subjective, Objective, Assessment, and Plan. An initial evaluation uses fixed section headings. For an initial evaluation, the model is also told to list only diagnoses the clinician entered, not to state an overall risk level unless one was entered, and not to state demographics that were not entered. For both templates, the model is instructed to use only the completed fields, keep checked safety negatives, and say a section was not documented when nothing was entered for it. Clinician name and signed date appear only when those fields were filled in. The program does not sign the note.
 
 ## If something fails
 
@@ -167,9 +186,20 @@ The note is a SOAP draft: Subjective, Objective, Assessment, and Plan. The model
 | Could not reach Ollama | Install Ollama, start it, and run `ollama pull llama3.1:8b`. |
 | Default model is not installed yet | Run `ollama pull` for the model named in the message. |
 | PDF not found | Check the path. Quote paths that contain spaces. |
-| This PDF has no fillable form fields | Use the fillable SOAP template, not a flattened copy. |
+| This PDF has no fillable form fields | Use the fillable form, not a flattened copy. |
 | The PDF has no completed fields | Save the form after filling it. An empty template is rejected. |
 | Encrypted PDFs are not supported | Remove the password, or use an unencrypted copy. |
 | The model host must be a local address | Leave `OLLAMA_HOST` unset, or set it to `http://127.0.0.1:11434`. |
 | The local model returned an empty note | Confirm the model is pulled, then run the command again. |
 | is an Ollama cloud model | Set `NOTE_MODEL` to a downloaded model such as `llama3.1:8b`. |
+| Unknown note template | Use `--template followup` or `--template initial`. |
+| stopped before the note was finished | The form and note did not fit in the model's context window. Remove text that does not belong in the note, or try a larger model. |
+| This PDF matches the ... form, but the ... template is selected | Pick the template that matches the visit and generate again, or keep the draft if the template is right. |
+
+## Run the tests
+
+```bash
+python -m unittest
+```
+
+The tests do not call the model.
