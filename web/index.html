@@ -749,17 +749,23 @@
       }, 2000);
     });
 
-    fetch("/status")
-      .then((response) => response.json())
-      .then((data) => {
-        status.classList.toggle("ready", Boolean(data.ready));
-        status.classList.toggle("down", !data.ready);
-        statusText.textContent = data.detail || "The local model status is unavailable.";
-      })
-      .catch(() => {
-        status.classList.add("down");
-        statusText.textContent = "Could not check the local model.";
-      });
+    // The model loads in the background, so ask again until it is ready or has failed.
+    function checkStatus() {
+      fetch("/status")
+        .then((response) => response.json())
+        .then((data) => {
+          status.classList.toggle("ready", Boolean(data.ready));
+          status.classList.toggle("down", !data.ready && !data.loading);
+          statusText.textContent = data.detail || "The local model status is unavailable.";
+          if (data.loading) window.setTimeout(checkStatus, 1000);
+        })
+        .catch(() => {
+          status.classList.remove("ready");
+          status.classList.add("down");
+          statusText.textContent = "Could not check the local model.";
+        });
+    }
+    checkStatus();
   </script>
 </body>
 </html>

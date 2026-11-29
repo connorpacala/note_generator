@@ -2,41 +2,64 @@
 
 This program drafts a psychiatric clinical note from a completed fillable PDF. It has two note templates: a medication-management SOAP note for follow-up visits (the default) and an initial psychiatric evaluation. A local model writes the draft on this computer. The clinician reviews, edits, and signs it.
 
-The model is [Ollama](https://ollama.com/download), listening only at `http://127.0.0.1:11434`. The app refuses any other host, so encounter text is not sent to a cloud model API. Running locally is one safeguard for protected health information. It does not by itself make a clinic HIPAA compliant. Store notes, control access, and handle devices under your own policies.
+The model runs in [llama.cpp](https://github.com/ggml-org/llama.cpp)'s `llama-server`, which the app starts and stops itself. It listens only on `127.0.0.1`, on a random port, with a random key, and it is started in offline mode. Ollama is not needed. Encounter text is not sent to a cloud model API. Running locally is one safeguard for protected health information. It does not by itself make a clinic HIPAA compliant. Store notes, control access, and handle devices under your own policies.
 
 The default model is text-only, so the PDF is not uploaded. The app reads completed form fields on this machine and puts those answers in the prompt. Blank fields and unchecked boxes are omitted.
 
 ## What you need
 
 - Python 3.9 or newer
-- [Ollama](https://ollama.com/download) for Windows or macOS
-- About 8 GB of free disk space for the default model
+- A Mac with Apple Silicon and macOS 13.3 or newer, or a Windows PC
+- The pinned llama.cpp release, set up in step 1
+- A model file (`.gguf`): about 5 GB for the default model, 2 GB for the smaller one
 - A completed copy of the psychiatric medication-management follow-up SOAP form, or the included sample at `samples/sample-followup.pdf`. See [Note templates](#note-templates) for initial evaluations.
 
-Memory:
+Models:
 
 | Machine | Model |
 | --- | --- |
-| Windows PC with a discrete GPU, or a MacBook Pro with 16 GB or more | `llama3.1:8b` (default) |
-| MacBook Pro with 8 GB | `llama3.2:3b` |
+| Windows PC with a discrete GPU, or a Mac with 16 GB or more | Llama 3.1 8B Instruct, Q4_K_M (default) |
+| Mac with 8 GB | Llama 3.2 3B Instruct, Q4_K_M |
 
-On a MacBook Pro with Apple Silicon, Ollama uses the GPU automatically.
+On a Mac with Apple Silicon, llama.cpp uses the GPU automatically.
 
-## 1. Install Ollama and the model
+## 1. Set up the local engine
 
-Install Ollama from https://ollama.com/download and leave it running. On Windows it starts from the system tray. On macOS it stays in the menu bar.
+This step is for running from the repository. The desktop app planned in `DESKTOP_APP_PLAN.md` will include the engine and set up the model itself.
 
-Pull the model once. This download is the model weights, not patient data.
+**Engine.** Download build `b12359` (llama.cpp `v1.0.0`) from https://github.com/ggml-org/llama.cpp/releases/tag/b12359 and unpack it into `vendor/llama/`, so the server is at `vendor/llama/llama-server` (`llama-server.exe` on Windows). Check the archive's SHA-256 first:
 
-```powershell
-ollama pull llama3.1:8b
-```
+| File | SHA-256 |
+| --- | --- |
+| `llama-b12359-bin-macos-arm64.tar.gz` | `82b00abc740160e1b9980e6cc79c117345fa34af058c80e6c0a69aa8ddccde75` |
+| `llama-b12359-bin-win-cpu-x64.zip` | `837c1655e87df3b66989f4be33a792a1399c785bf259038dc75c900096683e69` |
+| `llama-b12359-bin-win-vulkan-x64.zip` | `e8d18c6e4210cca87e7307c2ea78363ac8d158e4e1397358ec96ab70b53a0d5e` |
 
-On an 8 GB MacBook Pro, pull the smaller model instead:
+macOS:
 
 ```bash
-ollama pull llama3.2:3b
+shasum -a 256 llama-b12359-bin-macos-arm64.tar.gz
+mkdir -p vendor/llama
+tar -xzf llama-b12359-bin-macos-arm64.tar.gz -C vendor/llama --strip-components 1
+rm vendor/llama/llama-connect vendor/llama/ggml-rpc-server
 ```
+
+The last line removes two programs the app never uses. `llama-connect` opens a remote-access tunnel when `llama-server` is started with `--connect`. The app never passes that flag, and without the program the tunnel cannot start at all.
+
+The Windows builds have not been tried with this app yet.
+
+**Model.** Put exactly one `.gguf` model file in the models folder:
+
+- macOS: `~/Library/Application Support/Note Generator/models`
+- Windows: `%LOCALAPPDATA%\Note Generator\models`
+
+Or set `NOTE_MODEL_PATH` to the file. If Ollama already downloaded `llama3.1:8b` on this machine, its model file works as it is:
+
+```bash
+export NOTE_MODEL_PATH=~/.ollama/models/blobs/sha256-667b0c1932bc6ffc593ed1d03f895bf2dc8dc6df21db3042284a6f4416b06a29
+```
+
+`vendor/` and `*.gguf` are in `.gitignore`, so neither is committed.
 
 ## 2. Set up Python
 
@@ -60,13 +83,13 @@ python -m pip install -r requirements.txt
 
 `requirements.txt` installs `pypdf`, which reads the form. There is no cloud model client.
 
-## 3. Check that the local model is reachable
+## 3. Check that the engine and model are found
 
-```powershell
+```bash
 python main.py
 ```
 
-You should see the model name, `http://127.0.0.1:11434`, and `llama3.1:8b` in the installed list. If Ollama is not running, the command tells you to start it and pull the model.
+You should see the paths of `llama-server` and the model file. If either is missing, the command says where it looked.
 
 ## 4. Run the sample form
 
@@ -118,7 +141,7 @@ For an initial evaluation, add `--template initial`:
 python main.py "C:\path\to\completed-form.pdf" --template initial
 ```
 
-The first note after a restart is slower because Ollama loads the model. Later notes are faster. On a GPU, a note is often ready in well under a minute.
+Each terminal run starts the engine and loads the model, then stops it. Loading takes about 20 seconds the first time after the computer starts, and about a second after that. On the default model on an Apple Silicon Mac, a note took about 13 seconds in all.
 
 ## Use the upload page instead of the terminal
 
@@ -126,15 +149,17 @@ The first note after a restart is slower because Ollama loads the model. Later n
 python gui.py
 ```
 
-This opens a page in your browser at `http://127.0.0.1:8765/`. Choose **Initial evaluation** or **Follow-up** at the top, drop the completed PDF on the page or click to choose it, then press the generate button. The page opens on **Follow-up** each time. The draft appears below with a **Copy** button. Press Ctrl+C in the terminal to stop the page.
+This opens a page in your browser at `http://127.0.0.1:8765/` and starts loading the model in the background. Choose **Initial evaluation** or **Follow-up** at the top, drop the completed PDF on the page or click to choose it, then press the generate button. The page opens on **Follow-up** each time. The draft appears below with a **Copy** button. Press Ctrl+C in the terminal to stop the page.
 
 The page is served only to this computer. The uploaded PDF is read in memory and is not saved to disk. The page refuses requests from other websites and cannot load anything from the internet.
 
 ## What stays on this computer
 
-- The model request goes only to Ollama at a loopback address. Proxy settings such as `HTTP_PROXY` are ignored for it, and redirects are refused.
-- Ollama cloud models, such as names ending in `-cloud`, forward prompts to ollama.com. The app refuses them.
-- Keep Ollama listening on `127.0.0.1`. If you set Ollama's server to `0.0.0.0`, other devices on your network can use your model, though they cannot see past notes.
+- The app starts `llama-server` itself, bound to `127.0.0.1` on a random port. Requests need a random key made for each start. The key is passed in a file readable only by you, which is deleted once the server is up, so it never appears in the process list.
+- The server is started with `--offline`, with its built-in chat page and its `/slots` monitoring endpoint turned off, and with no download or remote-access flags.
+- `LLAMA_*`, `GGML_*` and `HF_*` environment variables are removed before the server starts, so a setting in your shell cannot turn on prompt logging or a download. Proxy variables are removed too.
+- The app's requests to the server ignore proxy settings such as `HTTP_PROXY` and refuse redirects.
+- The server's own output is kept in memory only, to explain a failed start. At its default level it contains no prompt text.
 
 Some things outside this app can still move text off the machine:
 
@@ -145,23 +170,23 @@ Some things outside this app can still move text off the machine:
 
 ## Choose a different local model
 
-`NOTE_MODEL` overrides the default `llama3.1:8b`. Pull that model with Ollama before you use it.
+Set `NOTE_MODEL_PATH` to the `.gguf` file, or keep only that file in the models folder. On an 8 GB Mac, use Llama 3.2 3B Instruct (Q4_K_M).
 
 Windows (PowerShell):
 
 ```powershell
-$env:NOTE_MODEL = "llama3.2:3b"
+$env:NOTE_MODEL_PATH = "C:\path\to\model.gguf"
 python main.py "C:\path\to\completed-form.pdf"
 ```
 
 macOS:
 
 ```bash
-export NOTE_MODEL=llama3.2:3b
+export NOTE_MODEL_PATH=/path/to/model.gguf
 python main.py "/path/to/completed-form.pdf"
 ```
 
-`OLLAMA_HOST` defaults to `http://127.0.0.1:11434`. The only accepted hosts are `127.0.0.1`, `localhost`, and `::1`. A remote address is rejected, and so is `0.0.0.0`.
+Notes from a model that has not been reviewed should be checked by the prescriber before it is used for patients.
 
 ## Note templates
 
@@ -184,19 +209,20 @@ A follow-up note is a SOAP draft: Subjective, Objective, Assessment, and Plan. A
 
 | Message | What to do |
 | --- | --- |
-| Could not reach Ollama | Install Ollama, start it, and run `ollama pull llama3.1:8b`. |
-| Default model is not installed yet | Run `ollama pull` for the model named in the message. |
+| The local engine is missing | Set up `vendor/llama/` as in step 1. |
+| No model file found / More than one model file | Keep one `.gguf` file in the models folder, or set `NOTE_MODEL_PATH`. |
+| The local engine stopped while loading the model | The text after "It reported" is the engine's own message. A damaged or unsupported model file is the usual cause. |
+| did not finish loading within ... seconds | The model file may be on a slow or network drive. Copy it to the computer's own disk. |
 | PDF not found | Check the path. Quote paths that contain spaces. |
 | This PDF has no fillable form fields | Use the fillable form, not a flattened copy. |
 | The PDF has no completed fields | Save the form after filling it. An empty template is rejected. |
 | Encrypted PDFs are not supported | Remove the password, or use an unencrypted copy. |
-| The model host must be a local address | Leave `OLLAMA_HOST` unset, or set it to `http://127.0.0.1:11434`. |
-| The local model returned an empty note | Confirm the model is pulled, then run the command again. |
-| is an Ollama cloud model | Set `NOTE_MODEL` to a downloaded model such as `llama3.1:8b`. |
+| The local model returned an empty note | Run the command again. If it repeats, check the model file. |
 | Unknown note template | Use `--template followup` or `--template initial`. |
-| stopped before the note was finished | The form and note did not fit in the model's context window. Remove text that does not belong in the note, or try a larger model. |
+| stopped before the note was finished | The note reached the app's length limit of 2,048 tokens, about 1,500 words. Run it again. If it repeats, remove form text that does not belong in the note. |
+| The local engine stopped while drafting the note | The engine exited. The text after "It reported" is its own message. If it mentions memory, close other apps or use the smaller model. |
 | The form has too much text | The form would not fit in the model's context window, so the start of it would be dropped. Shorten the longest narrative fields. |
-| could not draft the note. Ollama reported: ... | Ollama failed while writing the note. The text after "Ollama reported" is its own error. If it mentions memory, use a smaller model such as `llama3.2:3b`. |
+| could not draft the note. The engine reported: ... | The engine failed while writing the note. The text after "The engine reported" is its own error. If it mentions memory, use the smaller model. |
 | This PDF matches the ... form, but the ... template is selected | Pick the template that matches the visit and generate again, or keep the draft if the template is right. |
 
 ## Run the tests
@@ -205,4 +231,4 @@ A follow-up note is a SOAP draft: Subjective, Objective, Assessment, and Plan. A
 python -m unittest
 ```
 
-The tests do not call the model.
+The tests do not load a model. `test_engine.py` starts `stub_llama_server.py` in place of `llama-server`.

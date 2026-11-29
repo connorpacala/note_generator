@@ -12,3 +12,7 @@ __pycache__/
 !requirements.txt
 !samples/*.pdf
 !samples/*.txt
+
+# The llama.cpp engine and model files are downloaded, not committed.
+vendor/
+*.gguf

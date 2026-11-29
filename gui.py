@@ -1,7 +1,7 @@
 """Local page for drafting a clinical note from a completed encounter PDF.
 
 The page is served only on this computer. Encounter text is not sent anywhere
-except the local Ollama model used by main.generate_note_from_pdf.
+except the local engine that engine.py starts.
 
 Run: python gui.py
 """
@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 
 from pypdf.errors import PyPdfError
 
+import engine
 from main import generate_note_from_pdf, local_model_status
 from note_templates import DEFAULT_TEMPLATE, TEMPLATES
 
@@ -249,6 +250,11 @@ def serve(open_browser: bool = True) -> None:
     if not _PAGE_PATH.is_file():
         raise SystemExit("Missing the page file: %s" % _PAGE_PATH)
     server = _listen()
+    # Load the model while the clinician picks a PDF. A failure shows in /status.
+    try:
+        engine.default_engine().start_in_background()
+    except engine.EngineError:
+        pass
     host, port = server.server_address[:2]
     url = "http://%s:%s/" % (host, port)
     print("Clinical note generator", flush=True)
