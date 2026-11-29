@@ -18,28 +18,27 @@ import re
 import sys
 import urllib.error
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
 
 from pypdf.errors import PyPdfError
 
-from pdf_form import build_form_prompt, read_completed_fields
+from note_templates import DEFAULT_TEMPLATE, TEMPLATES, get_template
+from pdf_form import build_form_prompt, read_form
 
-
-NOTE_SECTIONS = (
-    "Chief Complaint",
-    "History of Present Illness",
-    "Interval History",
-    "Mental Status Examination",
-    "Risk Assessment",
-    "Assessment and Diagnosis",
-    "Treatment Plan",
-)
 
 DEFAULT_HOST = "http://127.0.0.1:11434"
 DEFAULT_MODEL = "llama3.1:8b"
 DEFAULT_PORT = 11434
+# Context window for each request, in tokens. Set explicitly so a long form and
+# note are not cut off by a smaller server default.
+CONTEXT_TOKENS = 8192
+# Room kept in the context window for the note the model writes.
+NOTE_TOKENS = 2048
+# Low estimate of characters per token for English clinical text (measured
+# near 4), so the prompt size is overestimated and not underestimated.
+CHARS_PER_TOKEN = 3
 # Hostnames are mapped to literal loopback addresses so DNS or /etc/hosts
 # cannot point the request at another machine.
 _LOOPBACK_URLS = {
@@ -69,18 +68,13 @@ SYSTEM_PROMPT = (
 )
 
 
-@dataclass
-class Encounter:
-    """Structured details supplied by the clinician for one visit."""
+@dataclass(frozen=True)
+class DraftNote:
+    """A drafted note, the template used, and any warning about the form."""
 
-    patient_identifier: str
-    visit_type: str
-    chief_complaint: str
-    history: str
-    mental_status: str = ""
-    risk: str = ""
-    diagnoses: list[str] = field(default_factory=list)
-    plan: str = ""
+    text: str
+    template: str
+    warning: str = ""
 
 
 def ensure_local_host(host: str) -> str:
@@ -116,22 +110,6 @@ def model_settings() -> tuple[str, str]:
     host = ensure_local_host(os.environ.get("OLLAMA_HOST", DEFAULT_HOST))
     model = os.environ.get("NOTE_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL
     return host, model
-
-
-def build_prompt(encounter: Encounter) -> str:
-    """Assemble the encounter context for the language model."""
-    sections = "\n".join(f"- {section}" for section in NOTE_SECTIONS)
-    diagnoses = ", ".join(encounter.diagnoses) or "not provided"
-    return (
-        f"Include these sections:\n{sections}\n\n"
-        f"Visit type: {encounter.visit_type}\n"
-        f"Chief complaint: {encounter.chief_complaint}\n"
-        f"History: {encounter.history}\n"
-        f"Mental status: {encounter.mental_status or 'not provided'}\n"
-        f"Risk: {encounter.risk or 'not provided'}\n"
-        f"Diagnoses: {diagnoses}\n"
-        f"Plan: {encounter.plan or 'not provided'}\n"
-    )
 
 
 def _post_json(host: str, path: str, payload: dict, timeout: float) -> dict:
@@ -190,8 +168,33 @@ def ensure_local_model(host: str, model: str) -> None:
         raise RuntimeError(message)
 
 
+def ensure_prompt_fits(user_prompt: str) -> None:
+    """Raise when the prompt may not fit in the context window.
+
+    Ollama drops the start of a prompt that is too long and still reports a
+    normal finish, so the instructions and first form entries would be lost
+    without any error.
+    """
+    estimated = (len(SYSTEM_PROMPT) + len(user_prompt)) // CHARS_PER_TOKEN + 1
+    if estimated + NOTE_TOKENS > CONTEXT_TOKENS:
+        raise RuntimeError(
+            "The form has too much text for the local model to read in one pass. "
+            "Shorten the longest narrative fields and try again."
+        )
+
+
+def _ollama_error(exc: urllib.error.HTTPError) -> str:
+    """Return the error text Ollama sent with a failed request, or an empty string."""
+    try:
+        detail = json.loads(exc.read().decode("utf-8", "replace")).get("error", "")
+    except (OSError, ValueError, AttributeError):
+        return ""
+    return " ".join(str(detail).split())[:300]
+
+
 def generate_from_prompt(user_prompt: str) -> str:
     """Send prompt text to the local model and return the draft note."""
+    ensure_prompt_fits(user_prompt)
     host, model = model_settings()
     ensure_local_model(host, model)
     payload = {
@@ -201,60 +204,81 @@ def generate_from_prompt(user_prompt: str) -> str:
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": user_prompt},
         ],
-        "options": {"temperature": 0.2},
+        "options": {"temperature": 0.2, "num_ctx": CONTEXT_TOKENS},
     }
     try:
         body = _post_json(host, "/api/chat", payload, timeout=300)
+    except urllib.error.HTTPError as exc:
+        detail = _ollama_error(exc) or f"HTTP {exc.code}"
+        raise RuntimeError(
+            f"The local model {model} could not draft the note. Ollama reported: {detail}"
+        ) from exc
     except (urllib.error.URLError, OSError, ValueError) as exc:
         raise RuntimeError(
             "Could not generate a note with the local model "
             f"{model} at {host}. Start Ollama and run: ollama pull {model}"
         ) from exc
+    if body.get("done_reason") == "length":
+        raise RuntimeError(
+            f"The local model {model} stopped before the note was finished. "
+            "The form may be too long for the model's context window."
+        )
     content = body.get("message", {}).get("content", "")
     if not content.strip():
         raise RuntimeError(f"The local model {model} returned an empty note.")
     return content.strip()
 
 
-def generate_note(encounter: Encounter) -> str:
-    """Return a draft clinical note generated on this machine."""
-    return generate_from_prompt(build_prompt(encounter))
-
-
-def generate_note_from_pdf(source: str | Path | bytes, name: str | None = None) -> str:
+def generate_note_from_pdf(
+    source: str | Path | bytes,
+    name: str | None = None,
+    template: str = DEFAULT_TEMPLATE,
+) -> DraftNote:
     """Read a completed fillable PDF, from a path or its bytes, and draft a note.
+
+    template is a note template id, such as "followup" or "initial". An
+    unknown id raises ValueError before the PDF is read.
 
     The local model cannot accept a PDF upload, so completed form fields are
     read on this machine and included in the prompt.
     """
-    return generate_from_prompt(build_form_prompt(read_completed_fields(source, name)))
+    selected = get_template(template)
+    reading = read_form(source, name, selected)
+    text = generate_from_prompt(build_form_prompt(reading.entries, selected))
+    return DraftNote(text=text, template=selected.id, warning=reading.warning)
+
+
+def local_model_status() -> dict:
+    """Describe whether the local model can draft a note."""
+    try:
+        host, model = model_settings()
+    except RuntimeError as exc:
+        return {"ready": False, "model": "", "detail": str(exc)}
+    try:
+        installed = list_local_models(host)
+    except RuntimeError as exc:
+        return {"ready": False, "model": model, "detail": str(exc)}
+    if not model_is_installed(model, installed):
+        if installed:
+            detail = "Default model is not installed yet. Run: ollama pull " + model
+        else:
+            detail = "No models installed yet. Run: ollama pull " + model
+        return {"ready": False, "model": model, "detail": detail}
+    try:
+        ensure_local_model(host, model)
+    except RuntimeError as exc:
+        return {"ready": False, "model": model, "detail": str(exc)}
+    return {"ready": True, "model": model, "detail": "Local model " + model + " is ready."}
 
 
 def _print_status() -> None:
-    """Show the local model target and whether Ollama is reachable."""
+    """Show the local model target and whether it is ready."""
     host, model = model_settings()
     print("Clinical note generator")
     print(f"Local model: {model}")
     print(f"Local host: {host}")
-    print("Usage: python main.py path\\to\\encounter.pdf")
-    try:
-        installed = list_local_models(host)
-    except RuntimeError as exc:
-        print(exc)
-        return
-    if installed:
-        print("Installed models:")
-        for name in installed:
-            print(f"  - {name}")
-    else:
-        print(f"No models installed yet. Run: ollama pull {model}")
-    if not model_is_installed(model, installed):
-        print(f"Default model is not installed yet. Run: ollama pull {model}")
-        return
-    try:
-        ensure_local_model(host, model)
-    except RuntimeError as exc:
-        print(exc)
+    print("Usage: python main.py path\\to\\encounter.pdf [--template %s]" % "|".join(sorted(TEMPLATES)))
+    print(local_model_status()["detail"])
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -266,6 +290,13 @@ def main(argv: list[str] | None = None) -> None:
         "pdf",
         nargs="?",
         help="Path to a completed fillable encounter PDF",
+    )
+    parser.add_argument(
+        "-t",
+        "--template",
+        choices=sorted(TEMPLATES),
+        default=DEFAULT_TEMPLATE,
+        help=f"Note template (default: {DEFAULT_TEMPLATE})",
     )
     parser.add_argument(
         "-o",
@@ -283,17 +314,20 @@ def main(argv: list[str] | None = None) -> None:
 
     pdf_path = Path(args.pdf)
     try:
-        note = generate_note_from_pdf(pdf_path)
+        draft = generate_note_from_pdf(pdf_path, template=args.template)
     except (FileNotFoundError, ValueError, RuntimeError) as exc:
         print(exc, file=sys.stderr)
         raise SystemExit(1) from exc
     except PyPdfError as exc:
         print(
-            f"Could not read {pdf_path.name}. Use a completed fillable follow-up form.",
+            f"Could not read {pdf_path.name}. Use a completed fillable encounter form.",
             file=sys.stderr,
         )
         raise SystemExit(1) from exc
 
+    if draft.warning:
+        print(f"Warning: {draft.warning}", file=sys.stderr)
+    note = draft.text
     if args.output:
         output_path = Path(args.output)
         output_path.write_text(note + "\n", encoding="utf-8")

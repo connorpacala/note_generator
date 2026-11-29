@@ -1,0 +1,68 @@
+Draft a concise psychiatric medication-management SOAP note.
+Use only the completed form entries below.
+Do not invent symptoms, history, medications, exam findings, or risk.
+Preserve clinically important negatives that were checked.
+Separate the note into Subjective, Objective, Assessment, and Plan.
+If a SOAP section has no entries, state that it was not documented.
+Do not add a signature. Include the clinician and signed date only if they were entered.
+
+Completed form entries:
+
+Session information
+- Date of session: 2026-10-06
+- Duration (minutes): 30
+- Visit type: Follow-up, telehealth
+- Patient ID: SAMPLE-001
+- Chief complaint: Follow-up for anxiety and sleep
+
+Subjective: medication adherence, benefit, and side effects
+- Adherent as prescribed
+- Perceived benefit: partial
+- Mild side effects
+- Medication narrative: Takes sertraline 50 mg daily. Mild nausea for the first hour after the dose. No missed doses this interval.
+
+Subjective: anxiety since last visit
+- Anxiety: moderate
+- Excessive worry
+- Anxiety unchanged
+- Anxiety narrative: Ongoing worry about work deadlines. No panic attacks since last visit.
+
+Subjective: sleep
+- Sleep onset difficulty
+- Sleep narrative: Takes 45 to 60 minutes to fall asleep. No nightmares.
+
+Subjective: safety
+- No suicidal ideation
+- No homicidal ideation
+- No self-harm
+- Protective factors present
+- Safety narrative: Denies suicidal ideation, homicidal ideation, and self-harm. Identifies partner as a support.
+
+Objective: mental status exam
+- Cooperative
+- Speech within normal limits
+- Thought process linear
+- No psychosis evident
+- Oriented times three
+- Objective narrative: Alert and cooperative. Speech normal rate. Thought process linear. No psychotic symptoms observed.
+
+Assessment
+- Working diagnoses: Generalized anxiety disorder
+- Partial response
+- Assessment narrative: Partial response to sertraline 50 mg. Anxiety remains moderate and sleep onset is still delayed.
+
+Plan: monitoring and reconciliation
+- Medication reconciliation
+- Medication reconciliation note: Continue sertraline 50 mg daily. Reassess dose at next visit if sleep and worry are unchanged.
+
+Plan: informed consent
+- Indication and expected benefits discussed
+- Common side effects discussed
+- Patient agrees to the plan
+
+Plan: follow-up
+- Routine follow-up
+- Telehealth acceptable next visit
+- Follow-up narrative: Follow up in 4 weeks by telehealth. Return sooner for worsening anxiety or any safety concern.
+- Clinician: Sample Clinician, PMHNP
+- Date signed: 2026-10-06
