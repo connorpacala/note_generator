@@ -13,19 +13,15 @@ import sys
 import threading
 import webbrowser
 from dataclasses import dataclass
+from email import policy
+from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import urlparse
 
 from pypdf.errors import PyPdfError
 
-from main import (
-    ensure_local_model,
-    generate_note_from_pdf,
-    list_local_models,
-    model_is_installed,
-    model_settings,
-)
+from main import generate_note_from_pdf, local_model_status
 from note_templates import DEFAULT_TEMPLATE, TEMPLATES
 
 
@@ -43,109 +39,6 @@ _CONTENT_SECURITY_POLICY = (
 )
 
 
-def local_model_status() -> dict:
-    """Describe whether the local model can draft a note."""
-    try:
-        host, model = model_settings()
-    except RuntimeError as exc:
-        return {"ready": False, "model": "", "detail": str(exc)}
-    try:
-        installed = list_local_models(host)
-    except RuntimeError as exc:
-        return {"ready": False, "model": model, "detail": str(exc)}
-    if not model_is_installed(model, installed):
-        if installed:
-            detail = "Default model is not installed yet. Run: ollama pull " + model
-        else:
-            detail = "No models installed yet. Run: ollama pull " + model
-        return {"ready": False, "model": model, "detail": detail}
-    try:
-        ensure_local_model(host, model)
-    except RuntimeError as exc:
-        return {"ready": False, "model": model, "detail": str(exc)}
-    return {"ready": True, "model": model, "detail": "Local model " + model + " is ready."}
-
-
-def _boundary(content_type: str) -> bytes:
-    """Return the multipart boundary, or raise if the body is not an upload."""
-    pieces = [part.strip() for part in content_type.split(";")]
-    if not pieces or pieces[0].lower() != "multipart/form-data":
-        raise ValueError("Expected a PDF upload.")
-    for piece in pieces[1:]:
-        if not piece.lower().startswith("boundary="):
-            continue
-        value = piece.split("=", 1)[1].strip()
-        if len(value) >= 2 and value[0] == value[-1] == '"':
-            value = value[1:-1]
-        if value:
-            return value.encode("iso-8859-1", "replace")
-    raise ValueError("Expected a PDF upload.")
-
-
-def _split_disposition(header: str) -> list[str]:
-    """Split a Content-Disposition header on semicolons outside quotes."""
-    pieces: list[str] = []
-    current: list[str] = []
-    in_quotes = False
-    for char in header:
-        if char == '"':
-            in_quotes = not in_quotes
-            current.append(char)
-        elif char == ";" and not in_quotes:
-            pieces.append("".join(current).strip())
-            current = []
-        else:
-            current.append(char)
-    if current:
-        pieces.append("".join(current).strip())
-    return pieces
-
-
-def _disposition_parameters(headers: str) -> dict:
-    """Return name and filename from one multipart part's headers."""
-    folded = headers.replace("\r\n ", " ").replace("\r\n\t", " ").replace("\n ", " ")
-    disposition = ""
-    for line in folded.splitlines():
-        if line.lower().startswith("content-disposition:"):
-            disposition = line.split(":", 1)[1].strip()
-            break
-    parameters = {"name": "", "filename": ""}
-    for piece in _split_disposition(disposition):
-        if "=" not in piece:
-            continue
-        key, value = piece.split("=", 1)
-        key = key.strip().lower()
-        value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] == '"':
-            value = value[1:-1]
-        if key == "filename*":
-            if "''" in value:
-                value = value.split("''", 1)[1]
-            parameters["filename"] = unquote(value)
-        elif key == "filename" and not parameters["filename"]:
-            parameters["filename"] = value
-        elif key == "name":
-            parameters["name"] = value
-    return parameters
-
-
-def _safe_pdf_name(filename: str) -> str:
-    """Keep the uploaded name readable without letting it escape the temp folder."""
-    name = Path(filename).name.strip()
-    if not name.lower().endswith(".pdf"):
-        raise ValueError("Upload a PDF file.")
-    cleaned = []
-    for char in name:
-        if char.isalnum() or char in "._- ":
-            cleaned.append(char)
-        else:
-            cleaned.append("_")
-    safe = "".join(cleaned).strip(" .")
-    if not safe.lower().endswith(".pdf"):
-        safe = (safe or "encounter") + ".pdf"
-    return safe[:120]
-
-
 @dataclass(frozen=True)
 class UploadPart:
     """One field from a multipart upload."""
@@ -156,35 +49,31 @@ class UploadPart:
 
 def parse_multipart(content_type: str, body: bytes) -> dict[str, UploadPart]:
     """Return every named field in a multipart body. A repeated field name is rejected."""
-    marker = b"--" + _boundary(content_type)
+    if content_type.split(";", 1)[0].strip().lower() != "multipart/form-data":
+        raise ValueError("Expected a PDF upload.")
+    message = BytesParser(policy=policy.HTTP).parsebytes(
+        b"Content-Type: " + content_type.encode("latin-1", "replace") + b"\r\n\r\n" + body
+    )
+    if not message.is_multipart():
+        raise ValueError("Expected a PDF upload.")
     parts: dict[str, UploadPart] = {}
-    for chunk in body.split(marker):
-        if chunk.startswith(b"\r\n"):
-            chunk = chunk[2:]
-        elif chunk.startswith(b"\n"):
-            chunk = chunk[1:]
-        if chunk.endswith(b"\r\n"):
-            chunk = chunk[:-2]
-        elif chunk.endswith(b"\n"):
-            chunk = chunk[:-1]
-        if not chunk or chunk == b"--" or chunk.startswith(b"--"):
-            continue
-        separator = b"\r\n\r\n" if b"\r\n\r\n" in chunk else b"\n\n"
-        header_blob, found, data = chunk.partition(separator)
-        if not found:
-            continue
-        parameters = _disposition_parameters(header_blob.decode("utf-8", "replace"))
-        field = parameters["name"]
-        if not field and not parameters["filename"]:
+    for part in message.iter_parts():
+        disposition = part["Content-Disposition"]
+        params = disposition.params if disposition is not None else {}
+        field = params.get("name", "")
+        filename = params.get("filename", "")
+        if not field and not filename:
             continue
         if field in parts:
             raise ValueError("The upload could not be read.")
-        parts[field] = UploadPart(parameters["filename"], data)
+        parts[field] = UploadPart(filename, part.get_payload(decode=True) or b"")
     return parts
 
 
 def read_upload(content_type: str, body: bytes) -> tuple[str, bytes, str]:
-    """Return the PDF's safe filename, its bytes, and the note template id from an upload.
+    """Return the PDF's name, its bytes, and the note template id from an upload.
+
+    The name is only shown in error messages. The PDF is never written to disk.
 
     The PDF is the "pdf" field, or else the first field with a filename. A
     missing "template" field means the default template.
@@ -195,7 +84,7 @@ def read_upload(content_type: str, body: bytes) -> tuple[str, bytes, str]:
         raise ValueError("Choose a completed PDF first.")
     if not pdf.data.lstrip().startswith(b"%PDF"):
         raise ValueError("That file does not look like a PDF.")
-    filename = _safe_pdf_name(pdf.filename or "encounter.pdf")
+    filename = Path(pdf.filename).name.strip()[:120] or "encounter.pdf"
 
     template_part = parts.get("template")
     if template_part is None:
@@ -245,10 +134,6 @@ class NoteRequestHandler(BaseHTTPRequestHandler):
         if urlparse(self.path).path != "/generate":
             self._send_json(404, {"error": "Not found."})
             return
-        expect = (self.headers.get("Expect") or "").lower()
-        if expect == "100-continue":
-            self.send_response_only(100)
-            self.end_headers()
         try:
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
@@ -328,7 +213,7 @@ class NoteRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy", _CONTENT_SECURITY_POLICY)
         self.end_headers()
-        if body and self.command != "HEAD":
+        if body:
             try:
                 self.wfile.write(body)
             except (BrokenPipeError, ConnectionResetError):

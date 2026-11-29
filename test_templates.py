@@ -18,7 +18,7 @@ from unittest import mock
 import gui
 import main
 from note_templates import DEFAULT_TEMPLATE, INITIAL_HEADINGS, TEMPLATES, get_template
-from pdf_form import build_form_prompt, read_completed_fields, read_form
+from pdf_form import build_form_prompt, read_form
 
 
 ROOT = Path(__file__).resolve().parent
@@ -61,20 +61,20 @@ class TemplateTests(unittest.TestCase):
             get_template("bogus")
 
     def test_followup_prompt_is_unchanged(self):
-        entries = read_completed_fields(SAMPLE_PDF)
+        entries = read_form(SAMPLE_PDF).entries
         expected = SAMPLE_PROMPT.read_text(encoding="utf-8").rstrip("\n")
         self.assertEqual(build_form_prompt(entries), expected)
         self.assertEqual(build_form_prompt(entries, get_template("followup")), expected)
 
     def test_every_template_keeps_the_shared_safeguards(self):
-        entries = read_completed_fields(SAMPLE_PDF)
+        entries = read_form(SAMPLE_PDF).entries
         for template in TEMPLATES.values():
             prompt = build_form_prompt(entries, template)
             for line in SHARED_SAFEGUARDS:
                 self.assertIn(line, prompt, template.id)
 
     def test_initial_prompt_has_headings_and_limits(self):
-        entries = read_completed_fields(SAMPLE_PDF)
+        entries = read_form(SAMPLE_PDF).entries
         prompt = build_form_prompt(entries, get_template("initial"))
         for number, heading in enumerate(INITIAL_HEADINGS, 1):
             self.assertIn(f"{number}. {heading}", prompt)
@@ -178,7 +178,7 @@ class ModelTests(unittest.TestCase):
 
     def test_sample_prompts_fit_the_context(self):
         for template in TEMPLATES.values():
-            entries = read_completed_fields(SAMPLE_PDF, template=template)
+            entries = read_form(SAMPLE_PDF, template=template).entries
             main.ensure_prompt_fits(build_form_prompt(entries, template))
 
     def test_ollama_error_text_is_shown(self):

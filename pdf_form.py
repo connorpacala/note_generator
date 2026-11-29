@@ -12,11 +12,7 @@ from pathlib import Path
 
 from pypdf import PdfReader
 
-from note_templates import FOLLOWUP_FORM_SECTIONS, TEMPLATES, NoteTemplate, get_template
-
-
-# Kept for code that read the follow-up field table from this module.
-FORM_SECTIONS = FOLLOWUP_FORM_SECTIONS
+from note_templates import TEMPLATES, NoteTemplate, get_template
 
 
 @dataclass(frozen=True)
@@ -34,16 +30,6 @@ class FormReading:
 
     entries: list[FormEntry]
     warning: str = ""
-
-
-def known_field_names() -> set[str]:
-    """Return every field name this reader knows how to label."""
-    return {
-        name
-        for template in TEMPLATES.values()
-        for _section, items in template.form_sections
-        for name, _label in items
-    }
 
 
 def _field_names(template: NoteTemplate) -> set[str]:
@@ -136,15 +122,6 @@ def read_form(
         if field_name not in known:
             entries.append(FormEntry("Other", field_name.replace("_", " "), value))
     return FormReading(entries, _mismatch_warning(filled, selected))
-
-
-def read_completed_fields(
-    source: str | Path | bytes,
-    name: str | None = None,
-    template: NoteTemplate | None = None,
-) -> list[FormEntry]:
-    """Return completed fields in form order. See read_form for the order and the mismatch warning."""
-    return read_form(source, name, template).entries
 
 
 def build_form_prompt(entries: list[FormEntry], template: NoteTemplate | None = None) -> str:

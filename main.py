@@ -18,7 +18,7 @@ import re
 import sys
 import urllib.error
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -27,16 +27,6 @@ from pypdf.errors import PyPdfError
 from note_templates import DEFAULT_TEMPLATE, TEMPLATES, get_template
 from pdf_form import build_form_prompt, read_form
 
-
-NOTE_SECTIONS = (
-    "Chief Complaint",
-    "History of Present Illness",
-    "Interval History",
-    "Mental Status Examination",
-    "Risk Assessment",
-    "Assessment and Diagnosis",
-    "Treatment Plan",
-)
 
 DEFAULT_HOST = "http://127.0.0.1:11434"
 DEFAULT_MODEL = "llama3.1:8b"
@@ -87,20 +77,6 @@ class DraftNote:
     warning: str = ""
 
 
-@dataclass
-class Encounter:
-    """Structured details supplied by the clinician for one visit."""
-
-    patient_identifier: str
-    visit_type: str
-    chief_complaint: str
-    history: str
-    mental_status: str = ""
-    risk: str = ""
-    diagnoses: list[str] = field(default_factory=list)
-    plan: str = ""
-
-
 def ensure_local_host(host: str) -> str:
     """Return a loopback Ollama URL, or raise so note text stays on this machine.
 
@@ -134,22 +110,6 @@ def model_settings() -> tuple[str, str]:
     host = ensure_local_host(os.environ.get("OLLAMA_HOST", DEFAULT_HOST))
     model = os.environ.get("NOTE_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL
     return host, model
-
-
-def build_prompt(encounter: Encounter) -> str:
-    """Assemble the encounter context for the language model."""
-    sections = "\n".join(f"- {section}" for section in NOTE_SECTIONS)
-    diagnoses = ", ".join(encounter.diagnoses) or "not provided"
-    return (
-        f"Include these sections:\n{sections}\n\n"
-        f"Visit type: {encounter.visit_type}\n"
-        f"Chief complaint: {encounter.chief_complaint}\n"
-        f"History: {encounter.history}\n"
-        f"Mental status: {encounter.mental_status or 'not provided'}\n"
-        f"Risk: {encounter.risk or 'not provided'}\n"
-        f"Diagnoses: {diagnoses}\n"
-        f"Plan: {encounter.plan or 'not provided'}\n"
-    )
 
 
 def _post_json(host: str, path: str, payload: dict, timeout: float) -> dict:
@@ -269,11 +229,6 @@ def generate_from_prompt(user_prompt: str) -> str:
     return content.strip()
 
 
-def generate_note(encounter: Encounter) -> str:
-    """Return a draft clinical note generated on this machine."""
-    return generate_from_prompt(build_prompt(encounter))
-
-
 def generate_note_from_pdf(
     source: str | Path | bytes,
     name: str | None = None,
@@ -293,31 +248,37 @@ def generate_note_from_pdf(
     return DraftNote(text=text, template=selected.id, warning=reading.warning)
 
 
+def local_model_status() -> dict:
+    """Describe whether the local model can draft a note."""
+    try:
+        host, model = model_settings()
+    except RuntimeError as exc:
+        return {"ready": False, "model": "", "detail": str(exc)}
+    try:
+        installed = list_local_models(host)
+    except RuntimeError as exc:
+        return {"ready": False, "model": model, "detail": str(exc)}
+    if not model_is_installed(model, installed):
+        if installed:
+            detail = "Default model is not installed yet. Run: ollama pull " + model
+        else:
+            detail = "No models installed yet. Run: ollama pull " + model
+        return {"ready": False, "model": model, "detail": detail}
+    try:
+        ensure_local_model(host, model)
+    except RuntimeError as exc:
+        return {"ready": False, "model": model, "detail": str(exc)}
+    return {"ready": True, "model": model, "detail": "Local model " + model + " is ready."}
+
+
 def _print_status() -> None:
-    """Show the local model target and whether Ollama is reachable."""
+    """Show the local model target and whether it is ready."""
     host, model = model_settings()
     print("Clinical note generator")
     print(f"Local model: {model}")
     print(f"Local host: {host}")
     print("Usage: python main.py path\\to\\encounter.pdf [--template %s]" % "|".join(sorted(TEMPLATES)))
-    try:
-        installed = list_local_models(host)
-    except RuntimeError as exc:
-        print(exc)
-        return
-    if installed:
-        print("Installed models:")
-        for name in installed:
-            print(f"  - {name}")
-    else:
-        print(f"No models installed yet. Run: ollama pull {model}")
-    if not model_is_installed(model, installed):
-        print(f"Default model is not installed yet. Run: ollama pull {model}")
-        return
-    try:
-        ensure_local_model(host, model)
-    except RuntimeError as exc:
-        print(exc)
+    print(local_model_status()["detail"])
 
 
 def main(argv: list[str] | None = None) -> None:

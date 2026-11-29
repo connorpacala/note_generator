@@ -602,7 +602,7 @@
       const hasFile = Boolean(selected);
       fileRow.hidden = !hasFile;
       if (hasFile) {
-        fileName.textContent = selected.name || "followup.pdf";
+        fileName.textContent = selected.name || "encounter.pdf";
         fileMeta.textContent = formatSize(selected.size || 0);
         dropTitle.textContent = "Drop a different PDF to replace it";
         dropHint.textContent = "or click to choose another file";
@@ -740,15 +740,10 @@
       if (!text) return;
       try {
         await navigator.clipboard.writeText(text);
+        copyButton.textContent = "Copied";
       } catch (clipboardError) {
-        const range = document.createRange();
-        range.selectNodeContents(note);
-        const selection = window.getSelection();
-        selection.removeAllRanges();
-        selection.addRange(range);
-        document.execCommand("copy");
+        copyButton.textContent = "Copy failed";
       }
-      copyButton.textContent = "Copied";
       window.setTimeout(() => {
         copyButton.textContent = "Copy";
       }, 2000);
