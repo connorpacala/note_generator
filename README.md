@@ -18,8 +18,10 @@ Models:
 
 | Machine | Model |
 | --- | --- |
-| Windows PC with a discrete GPU, or a Mac with 16 GB or more | Llama 3.1 8B Instruct, Q4_K_M (default) |
-| Mac with 8 GB | Llama 3.2 3B Instruct, Q4_K_M |
+| Mac with Apple Silicon and 16 GB or more | Llama 3.1 8B Instruct, Q4_K_M (about 4.9 GB) |
+| Everything else, including any Windows PC for now | Llama 3.2 3B Instruct, Q4_K_M (about 2.0 GB) |
+
+The app picks the default for the computer and lets you choose the other one. Windows GPU detection comes with the Windows build.
 
 On a Mac with Apple Silicon, llama.cpp uses the GPU automatically.
 
@@ -48,12 +50,17 @@ The last line removes two programs the app never uses. `llama-connect` opens a r
 
 The Windows builds have not been tried with this app yet.
 
-**Model.** Put exactly one `.gguf` model file in the models folder:
+**Model.** Open the app (`python app.py`; see [Use the app window](#use-the-app-window-instead-of-the-terminal)). With no model installed it shows a setup panel that does one of these:
+
+- **Download** the model from a commit-pinned Hugging Face URL. This is the only network request the app makes, and it sends no patient data. It uses a proxy set by hand in the system's network settings, resumes if interrupted, and checks free disk space first. Automatic proxy configuration (a PAC file or auto-discovery) and proxies that need a sign-in are not supported; on those networks, import the file instead.
+- **Import** a copy of the exact model file, for a computer without internet access. The original file is left where it is.
+
+Either way the file is checked against a SHA-256 pinned in `models.py` before it is used, then kept in the models folder:
 
 - macOS: `~/Library/Application Support/Note Generator/models`
 - Windows: `%LOCALAPPDATA%\Note Generator\models`
 
-Or set `NOTE_MODEL_PATH` to the file. If Ollama already downloaded `llama3.1:8b` on this machine, its model file works as it is:
+Only the pinned files are used; another `.gguf` in that folder is ignored. For development, `NOTE_MODEL_PATH` overrides all of this with any `.gguf` file. If Ollama already downloaded `llama3.1:8b` on this machine, its model file works as it is (it is not the same file as the pinned 8B download):
 
 ```bash
 export NOTE_MODEL_PATH=~/.ollama/models/blobs/sha256-667b0c1932bc6ffc593ed1d03f895bf2dc8dc6df21db3042284a6f4416b06a29
@@ -160,6 +167,7 @@ The window is not a web page: there is no web server, and nothing else on the co
 - `LLAMA_*`, `GGML_*` and `HF_*` environment variables are removed before the server starts, so a setting in your shell cannot turn on prompt logging or a download. Proxy variables are removed too.
 - The app's requests to the server ignore proxy settings such as `HTTP_PROXY` and refuse redirects.
 - The server's own output is kept in memory only, to explain a failed start. At its default level it contains no prompt text.
+- The one network request the app makes is the first-run model download, which fetches the model file from Hugging Face and sends no patient data. Importing the file instead makes none.
 
 Some things outside this app can still move text off the machine:
 
@@ -169,7 +177,7 @@ Some things outside this app can still move text off the machine:
 
 ## Choose a different local model
 
-Set `NOTE_MODEL_PATH` to the `.gguf` file, or keep only that file in the models folder. On an 8 GB Mac, use Llama 3.2 3B Instruct (Q4_K_M).
+The setup panel offers the two pinned models. To use any other `.gguf` file, set `NOTE_MODEL_PATH` to it. On an 8 GB Mac, use Llama 3.2 3B Instruct (Q4_K_M).
 
 Windows (PowerShell):
 
@@ -209,7 +217,11 @@ A follow-up note is a SOAP draft: Subjective, Objective, Assessment, and Plan. A
 | Message | What to do |
 | --- | --- |
 | The local engine is missing | Set up `vendor/llama/` as in step 1. |
-| No model file found / More than one model file | Keep one `.gguf` file in the models folder, or set `NOTE_MODEL_PATH`. |
+| The local model is not set up yet | Open the app and download or import the model, or set `NOTE_MODEL_PATH`. |
+| did not match its checksum | The downloaded or imported file is damaged or is a different file. Download it again, or import an unmodified copy. |
+| not enough free disk space | Free up the space shown in the message, then try again. |
+| The download stopped | Try again; it continues where it left off. |
+| The download did not return the model file | A proxy or web filter answered instead of Hugging Face. Import the file instead. |
 | The local engine stopped while loading the model | The text after "It reported" is the engine's own message. A damaged or unsupported model file is the usual cause. |
 | did not finish loading within ... seconds | The model file may be on a slow or network drive. Copy it to the computer's own disk. |
 | PDF not found | Check the path. Quote paths that contain spaces. |

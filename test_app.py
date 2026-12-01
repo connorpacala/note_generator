@@ -191,6 +191,10 @@ class BridgeSurfaceTests(unittest.TestCase):
                 "clear_pdf": [],
                 "generate": ["template", "selection"],
                 "copy": ["text"],
+                "setup_status": [],
+                "setup_download": ["model_id"],
+                "setup_import": [],
+                "setup_cancel": [],
             },
         )
 
@@ -201,7 +205,13 @@ class BridgeSurfaceTests(unittest.TestCase):
             app.create_window(app.Api())
         self.assertIsNone(create.call_args.kwargs["js_api"])
         exposed = create.return_value.expose.call_args[0]
-        self.assertEqual([f.__name__ for f in exposed], ["status", "choose_pdf", "clear_pdf", "generate", "copy"])
+        self.assertEqual(
+            [f.__name__ for f in exposed],
+            [
+                "status", "choose_pdf", "clear_pdf", "generate", "copy",
+                "setup_status", "setup_download", "setup_import", "setup_cancel",
+            ],
+        )
 
     def test_dotted_names_reach_nothing(self):
         """pywebview looks a name up in the exposed functions, then walks it with getattr on js_api."""

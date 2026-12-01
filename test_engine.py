@@ -261,19 +261,20 @@ class FindFilesTests(unittest.TestCase):
             with self.assertRaises(engine.EngineError):
                 engine.find_model()
 
-    def test_models_folder_needs_exactly_one_model(self):
+    def test_no_installed_model_asks_for_setup(self):
         with tempfile.TemporaryDirectory() as folder, mock.patch.dict(
             os.environ, {"NOTE_MODEL_PATH": ""}
         ), mock.patch.object(engine, "app_data_dir", return_value=Path(folder)):
-            models = Path(folder) / "models"
-            models.mkdir()
-            with self.assertRaises(engine.EngineError):
+            models_folder = Path(folder) / "models"
+            models_folder.mkdir()
+            # A .gguf that is not a pinned model is not used.
+            (models_folder / "other.gguf").write_bytes(b"x")
+            with self.assertRaises(engine.ModelMissing):
                 engine.find_model()
-            (models / "a.gguf").write_bytes(b"")
-            self.assertEqual(engine.find_model(), models / "a.gguf")
-            (models / "b.gguf").write_bytes(b"")
-            with self.assertRaises(engine.EngineError):
-                engine.find_model()
+            with mock.patch.object(engine, "_default", None), mock.patch.object(
+                engine, "find_server", return_value=Path("llama-server")
+            ):
+                self.assertTrue(engine.status()["setup"])
 
 
 class MainTests(unittest.TestCase):

@@ -400,6 +400,35 @@
       font-size: 0.92rem;
     }
 
+    .setup h2 { margin-bottom: 0.4rem; }
+
+    .setup p { margin: 0 0 0.6rem; }
+
+    .model-option small {
+      display: block;
+      font-size: 0.82rem;
+      font-weight: 500;
+      opacity: 0.85;
+    }
+
+    .setup-bar {
+      width: 100%;
+      height: 0.6rem;
+      margin-top: 0.9rem;
+      accent-color: var(--teal);
+    }
+
+    .setup-progress-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.8rem;
+      margin-top: 0.4rem;
+      color: var(--muted);
+    }
+
+    .setup-progress-row p { margin: 0; }
+
     [hidden] { display: none !important; }
   </style>
 </head>
@@ -413,7 +442,28 @@
       <span id="status-text">Checking the local model…</span>
     </p>
 
-    <section class="panel" aria-label="Upload encounter PDF">
+    <section class="panel setup" id="setup" aria-label="Set up the local model" hidden>
+      <h2>Set up the local model</h2>
+      <p>Notes are drafted by a model file that stays on this computer. It is set up once. Downloading it fetches only the model file; no patient information is sent.</p>
+      <fieldset class="template-picker" id="model-picker">
+        <legend>Model</legend>
+        <div class="segments" id="model-options"></div>
+      </fieldset>
+      <button class="generate" id="setup-download" type="button">Download</button>
+      <div class="setup-progress-row" id="setup-progress" hidden>
+        <p id="setup-progress-text" role="status"></p>
+        <button class="text-button" id="setup-cancel" type="button">Cancel</button>
+      </div>
+      <progress class="setup-bar" id="setup-bar" max="1" value="0" hidden></progress>
+      <p class="error" id="setup-error" hidden></p>
+      <p class="footnote">
+        No internet here? Copy <strong id="setup-file-name"></strong> from a USB drive or shared folder, then
+        <button class="text-button" id="setup-import" type="button">import the file</button>.
+        Only the exact file is accepted.
+      </p>
+    </section>
+
+    <section class="panel" id="upload-panel" aria-label="Upload encounter PDF">
       <fieldset class="template-picker" id="template-picker">
         <legend>Note template</legend>
         <div class="segments">
@@ -736,13 +786,156 @@
       }, 2000);
     });
 
+    // ---- First-run model setup. Python downloads or copies the file, checks
+    // its SHA-256 and reports progress; the page only asks and shows it.
+    const setupPanel = document.getElementById("setup");
+    const uploadPanel = document.getElementById("upload-panel");
+    const modelOptions = document.getElementById("model-options");
+    const setupDownload = document.getElementById("setup-download");
+    const setupImport = document.getElementById("setup-import");
+    const setupCancel = document.getElementById("setup-cancel");
+    const setupProgress = document.getElementById("setup-progress");
+    const setupProgressText = document.getElementById("setup-progress-text");
+    const setupBar = document.getElementById("setup-bar");
+    const setupError = document.getElementById("setup-error");
+    const setupFileName = document.getElementById("setup-file-name");
+    let setupModels = [];
+    let setupRunning = false;
+
+    function gb(bytes) {
+      return (bytes / 1e9).toFixed(1) + " GB";
+    }
+
+    function chosenModel() {
+      const checked = modelOptions.querySelector('input[name="model"]:checked');
+      return setupModels.find((m) => checked && m.id === checked.value) || setupModels[0];
+    }
+
+    function renderModelOptions() {
+      if (modelOptions.childElementCount) return;
+      // A download that was interrupted is picked again, so it continues where it left off.
+      const resuming = setupModels.find((m) => m.partial > 0);
+      setupModels.forEach((model) => {
+        const label = document.createElement("label");
+        label.className = "segment model-option";
+        const input = document.createElement("input");
+        input.type = "radio";
+        input.name = "model";
+        input.value = model.id;
+        input.checked = resuming ? model === resuming : model.default;
+        input.addEventListener("change", renderSetup);
+        const text = document.createElement("span");
+        text.textContent = model.label;
+        const note = document.createElement("small");
+        note.textContent = gb(model.size)
+          + (model.default ? " · recommended for this computer" : "")
+          + (model.partial > 0 ? " · " + gb(model.partial) + " already downloaded" : "");
+        text.appendChild(note);
+        label.append(input, text);
+        modelOptions.appendChild(label);
+      });
+    }
+
+    function setupMessage(job) {
+      const shown = gb(job.done || 0) + " of " + gb(job.total || 0);
+      if (job.phase === "downloading") return "Downloading the model… " + shown;
+      if (job.phase === "copying") return "Copying the model file… " + shown;
+      if (job.phase === "verifying") return "Checking the file is intact…";
+      if (job.phase === "done") return "The model is set up.";
+      return "Starting…";
+    }
+
+    function renderSetup(info) {
+      const model = chosenModel();
+      setupFileName.textContent = model ? model.file_name : "";
+      if (model) setupDownload.textContent = "Download " + model.label + " (" + gb(model.size) + ")";
+      setupDownload.disabled = setupRunning;
+      setupImport.disabled = setupRunning;
+      modelOptions.querySelectorAll("input").forEach((input) => {
+        input.disabled = setupRunning;
+      });
+      const job = info && info.job;
+      const showJob = Boolean(job) && (setupRunning || job.phase === "done");
+      setupProgress.hidden = !showJob;
+      setupBar.hidden = !showJob;
+      setupCancel.hidden = !setupRunning;
+      if (showJob) {
+        setupProgressText.textContent = setupMessage(job);
+        setupBar.value = job.total ? job.done / job.total : 0;
+      }
+      const message = info && !setupRunning ? info.error : "";
+      setupError.hidden = !message;
+      setupError.textContent = message || "";
+    }
+
+    function refreshSetup() {
+      window.pywebview.api.setup_status()
+        .then((info) => {
+          setupModels = info.models || [];
+          setupRunning = Boolean(info.running);
+          renderModelOptions();
+          renderSetup(info);
+          if (setupRunning) {
+            window.setTimeout(refreshSetup, 500);
+          } else if (info.job && info.job.phase === "done" && !info.error) {
+            checkStatus();
+          }
+        })
+        .catch(() => {
+          setupError.hidden = false;
+          setupError.textContent = "Could not check the model setup.";
+        });
+    }
+
+    function startSetup(call) {
+      setupError.hidden = true;
+      call()
+        .then((answer) => {
+          if (answer && answer.error) {
+            setupError.hidden = false;
+            setupError.textContent = answer.error;
+            return;
+          }
+          refreshSetup();
+        })
+        .catch(() => {
+          setupError.hidden = false;
+          setupError.textContent = "Could not start the model setup.";
+        });
+    }
+
+    setupDownload.addEventListener("click", () => {
+      const model = chosenModel();
+      if (!model || setupRunning) return;
+      startSetup(() => window.pywebview.api.setup_download(model.id));
+    });
+
+    setupImport.addEventListener("click", () => {
+      if (setupRunning) return;
+      startSetup(() => window.pywebview.api.setup_import());
+    });
+
+    setupCancel.addEventListener("click", () => {
+      window.pywebview.api.setup_cancel();
+    });
+
+    function showSetup(needed) {
+      const wasShown = !setupPanel.hidden;
+      setupPanel.hidden = !needed;
+      uploadPanel.hidden = needed;
+      if (needed && !wasShown) refreshSetup();
+    }
+
     // The model loads in the background, so ask again until it is ready or has failed.
     function checkStatus() {
       window.pywebview.api.status()
         .then((data) => {
+          showSetup(Boolean(data.setup));
           status.classList.toggle("ready", Boolean(data.ready));
-          status.classList.toggle("down", !data.ready && !data.loading);
-          statusText.textContent = data.detail || "The local model status is unavailable.";
+          status.classList.toggle("down", !data.ready && !data.loading && !data.setup);
+          statusText.textContent = data.setup
+            ? "The local model is not set up yet."
+            : data.detail || "The local model status is unavailable.";
           if (data.loading) window.setTimeout(checkStatus, 1000);
         })
         .catch(() => {

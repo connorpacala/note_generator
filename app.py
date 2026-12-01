@@ -23,6 +23,7 @@ from typing import Callable, Optional
 from pypdf.errors import PyPdfError
 
 import engine
+import models
 from main import generate_note_from_pdf, local_model_status
 from note_templates import TEMPLATES
 
@@ -35,6 +36,8 @@ MAX_TEMPLATE_CHARS = 64
 # A copied note is plain text. Anything far longer than a note is refused.
 MAX_COPY_CHARS = 200_000
 PDF_FILE_TYPES = ("PDF files (*.pdf)",)
+MODEL_FILE_TYPES = ("Model files (*.gguf)",)
+MAX_MODEL_ID_CHARS = 64
 NOT_CURRENT_FILE = "The chosen PDF changed. Check the file name and generate again."
 
 
@@ -98,8 +101,17 @@ class Api:
     is always from the file the page shows.
     """
 
-    def __init__(self, choose_file: Optional[Callable[[], Optional[str]]] = None) -> None:
+    def __init__(
+        self,
+        choose_file: Optional[Callable[[], Optional[str]]] = None,
+        choose_model_file: Optional[Callable[[], Optional[str]]] = None,
+    ) -> None:
         self._choose_file = choose_file
+        self._choose_model_file = choose_model_file
+        self._setup_lock = threading.Lock()
+        self._setup_progress: Optional[models.Progress] = None
+        self._setup_thread: Optional[threading.Thread] = None
+        self._setup_error = ""
         self._pdf_path: Optional[Path] = None
         self._selection = 0
         self._selections = itertools.count(1)
@@ -109,8 +121,104 @@ class Api:
         self.window = None
 
     def status(self) -> dict:
-        """Describe whether the local model can draft a note."""
+        """Describe whether the local model can draft a note. "setup" means none is installed."""
         return local_model_status()
+
+    # ------------------------------------------------------------ first-run model setup
+
+    def setup_status(self) -> dict:
+        """The models for the setup panel, and what a running download or import is doing."""
+        with self._setup_lock:
+            running = self._setup_thread is not None and self._setup_thread.is_alive()
+            job = self._setup_progress.snapshot() if self._setup_progress else None
+            error = self._setup_error
+        return {"models": models.describe(), "running": running, "job": job, "error": error}
+
+    def setup_download(self, model_id: str) -> dict:
+        """Start downloading the named pinned model. Returns {} or {"error"}."""
+        if not isinstance(model_id, str) or len(model_id) > MAX_MODEL_ID_CHARS or model_id not in models.MODELS:
+            return {"error": "Unknown model."}
+        model = models.MODELS[model_id]
+        if models.is_installed(model):
+            return {"error": "That model is already set up."}
+        return self._start_setup(lambda progress: models.download(model, progress))
+
+    def setup_import(self) -> dict:
+        """Ask for a model file the clinic already has and copy it in. Returns {}, or {"error"}."""
+        if self._setup_running():
+            return {"error": "The model is already being set up."}
+        chooser = self._choose_model_file or (lambda: _open_dialog(self.window, MODEL_FILE_TYPES))
+        path = chooser()
+        if not path:
+            return {}
+        source = Path(path)
+        try:
+            model = models.match_import(source)
+        except models.SetupError as exc:
+            return {"error": str(exc)}
+        if models.is_installed(model):
+            return {"error": "That model is already set up."}
+        return self._start_setup(lambda progress: models.import_file(source, progress))
+
+    def setup_cancel(self) -> dict:
+        """Stop a running download or import. A download continues where it left off next time."""
+        with self._setup_lock:
+            if self._setup_progress is not None:
+                self._setup_progress.cancel.set()
+        return {}
+
+    def _setup_running(self) -> bool:
+        with self._setup_lock:
+            return self._setup_thread is not None and self._setup_thread.is_alive()
+
+    def _start_setup(self, install: Callable[[models.Progress], Path]) -> dict:
+        # Lock order: _state_lock, then _setup_lock (as in generate()).
+        with self._state_lock, self._setup_lock:
+            if self._generate_lock.locked():
+                return {"error": "A note is being generated. Wait for it to finish."}
+            if self._setup_thread is not None and self._setup_thread.is_alive():
+                return {"error": "The model is already being set up."}
+            progress = models.Progress()
+            self._setup_progress = progress
+            self._setup_error = ""
+            thread = threading.Thread(target=self._run_setup, args=(install, progress), daemon=True)
+            self._setup_thread = thread
+            # Started under the lock, so a second call sees it alive.
+            thread.start()
+        return {}
+
+    def _run_setup(self, install: Callable[[models.Progress], Path], progress: models.Progress) -> None:
+        try:
+            path = install(progress)
+        except models.SetupError as exc:
+            error = str(exc)
+        except Exception as exc:
+            print("Model setup failed: %s" % type(exc).__name__, file=sys.stderr)
+            error = "The model could not be set up."
+        else:
+            error = ""
+            model = next(m for m in models.MODELS.values() if m.file_name == path.name)
+            try:
+                models.save_choice(model.id)
+            except OSError:
+                # The model is installed; without the saved choice the app still finds it.
+                print("Could not save the model choice.", file=sys.stderr)
+            # Load the new model now, so the first note doesn't wait for it. Not if
+            # the window is closing: the engine would start after it was stopped.
+            if not progress.cancel.is_set():
+                try:
+                    engine.default_engine().start_in_background()
+                except engine.EngineError:
+                    pass
+        with self._setup_lock:
+            self._setup_error = error
+
+    def cancel_setup_and_wait(self, timeout: float = 5.0) -> None:
+        """Called when the window closes."""
+        self.setup_cancel()
+        thread = self._setup_thread
+        if thread is not None:
+            thread.join(timeout)
 
     def choose_pdf(self) -> dict:
         """Open the system file dialog and keep the chosen PDF.
@@ -152,6 +260,8 @@ class Api:
         if not isinstance(template, str) or len(template) > MAX_TEMPLATE_CHARS or template not in TEMPLATES:
             return {"error": "Unknown note template. Choose one of: %s." % ", ".join(TEMPLATES)}
         with self._state_lock:
+            if self._setup_running():
+                return {"error": "Wait for the model setup to finish."}
             if self._pdf_path is None:
                 return {"error": "Choose a completed PDF first."}
             if type(selection) is not int or selection != self._selection:
@@ -232,15 +342,27 @@ def bridge_functions(api: Api) -> list:
     def copy(text):
         return api.copy(text)
 
-    return [status, choose_pdf, clear_pdf, generate, copy]
+    def setup_status():
+        return api.setup_status()
+
+    def setup_download(model_id):
+        return api.setup_download(model_id)
+
+    def setup_import():
+        return api.setup_import()
+
+    def setup_cancel():
+        return api.setup_cancel()
+
+    return [status, choose_pdf, clear_pdf, generate, copy, setup_status, setup_download, setup_import, setup_cancel]
 
 
-def _open_dialog(window) -> Optional[str]:
+def _open_dialog(window, file_types=PDF_FILE_TYPES) -> Optional[str]:
     import webview
 
     if window is None:
         return None
-    chosen = window.create_file_dialog(webview.FileDialog.OPEN, file_types=PDF_FILE_TYPES)
+    chosen = window.create_file_dialog(webview.FileDialog.OPEN, file_types=file_types)
     return chosen[0] if chosen else None
 
 
@@ -307,7 +429,12 @@ def create_window(api: Api):
     window.events.loaded += lambda: _on_loaded(api)
     # Closing the window, Cmd+Q and Ctrl+C all pass through "closing". Quitting
     # this way exits without running Python's exit handlers, so stop the server here.
-    window.events.closing += _stop_engine
+    def on_closing() -> None:
+        # A download keeps its .part file and continues on the next start.
+        api.cancel_setup_and_wait()
+        _stop_engine()
+
+    window.events.closing += on_closing
     return window
 
 

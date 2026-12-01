@@ -5,7 +5,7 @@ random key, and stops it when the program exits. Prompt text is sent only to
 that server. Nothing here reads OLLAMA_HOST or talks to Ollama.
 
 In a developer checkout the server comes from vendor/llama/ (see README) and
-the model is the one .gguf file in the models folder, or NOTE_MODEL_PATH.
+the model is the installed pinned model (models.py), or NOTE_MODEL_PATH.
 """
 
 from __future__ import annotations
@@ -70,6 +70,10 @@ class EngineError(RuntimeError):
     """The local engine could not start or could not draft the text."""
 
 
+class ModelMissing(EngineError):
+    """No model file is installed yet. The app shows its setup panel."""
+
+
 class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -106,27 +110,22 @@ def find_server() -> Path:
 
 
 def find_model() -> Path:
-    """Return the model file: NOTE_MODEL_PATH, or the one .gguf in the models folder."""
+    """Return the model file: NOTE_MODEL_PATH, or the installed pinned model (see models.py)."""
     override = os.environ.get("NOTE_MODEL_PATH", "").strip()
     if override:
         path = Path(override).expanduser()
         if not path.is_file():
             raise EngineError(f"NOTE_MODEL_PATH does not point to a file: {path}")
         return path
-    folder = models_dir()
-    found = sorted(folder.glob("*.gguf")) if folder.is_dir() else []
-    if not found:
-        raise EngineError(
-            f"No model file found. Put one .gguf model file in {folder}, "
+    import models  # models imports this module.
+
+    path = models.installed_model()
+    if path is None:
+        raise ModelMissing(
+            "The local model is not set up yet. Open the app to download or import it, "
             "or set NOTE_MODEL_PATH to a .gguf file."
         )
-    if len(found) > 1:
-        names = ", ".join(path.name for path in found)
-        raise EngineError(
-            f"More than one model file is in {folder} ({names}). "
-            "Keep one, or set NOTE_MODEL_PATH to the one to use."
-        )
-    return found[0]
+    return path
 
 
 def _free_port() -> int:
@@ -500,6 +499,8 @@ def status() -> dict:
     """Describe whether the local model can draft a note, without starting it."""
     try:
         engine = default_engine()
+    except ModelMissing as exc:
+        return {"ready": False, "setup": True, "model": "", "detail": str(exc)}
     except EngineError as exc:
         return {"ready": False, "model": "", "detail": str(exc)}
     name = engine.model.name
