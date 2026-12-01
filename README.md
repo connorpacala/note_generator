@@ -81,7 +81,7 @@ source .venv/bin/activate
 python -m pip install -r requirements.txt
 ```
 
-`requirements.txt` installs `pypdf`, which reads the form. There is no cloud model client.
+`requirements.txt` installs `pypdf`, which reads the form, and `pywebview`, which opens the app's window using the system's own web engine. There is no cloud model client.
 
 ## 3. Check that the engine and model are found
 
@@ -143,15 +143,15 @@ python main.py "C:\path\to\completed-form.pdf" --template initial
 
 Each terminal run starts the engine and loads the model, then stops it. Loading takes about 20 seconds the first time after the computer starts, and about a second after that. On the default model on an Apple Silicon Mac, a note took about 13 seconds in all.
 
-## Use the upload page instead of the terminal
+## Use the app window instead of the terminal
 
 ```bash
-python gui.py
+python app.py
 ```
 
-This opens a page in your browser at `http://127.0.0.1:8765/` and starts loading the model in the background. Choose **Initial evaluation** or **Follow-up** at the top, drop the completed PDF on the page or click to choose it, then press the generate button. The page opens on **Follow-up** each time. The draft appears below with a **Copy** button. Press Ctrl+C in the terminal to stop the page.
+This opens the app's window and starts loading the model in the background. Choose **Initial evaluation** or **Follow-up** at the top, click to choose the completed PDF or drop it on the window from Finder, then press the generate button. The window opens on **Follow-up** each time. The draft appears below with a **Copy** button. Close the window or press Cmd+Q to quit; the engine stops with it.
 
-The page is served only to this computer. The uploaded PDF is read in memory and is not saved to disk. The page refuses requests from other websites and cannot load anything from the internet.
+The window is not a web page: there is no web server, and nothing else on the computer or the network can reach it. The PDF is read from where it is and is not copied. The page inside the window cannot load anything from the internet.
 
 ## What stays on this computer
 
@@ -164,7 +164,6 @@ The page is served only to this computer. The uploaded PDF is read in memory and
 Some things outside this app can still move text off the machine:
 
 - **Copy** puts the note on the clipboard. On a Mac with Handoff turned on, Universal Clipboard can sync it to your other Apple devices.
-- Browser extensions with access to all sites can read the upload page.
 - This folder is a git repository. `.gitignore` skips `*.pdf` and `*.txt` outside `samples/`, so a completed form or a note saved here is not committed by accident. Save notes as `.txt`, or outside this folder.
 - A note saved with `-o` sits wherever you save it. A folder synced by iCloud Drive, OneDrive, or Dropbox uploads it.
 
