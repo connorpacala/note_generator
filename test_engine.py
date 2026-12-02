@@ -243,6 +243,22 @@ class LeftoverServerTests(unittest.TestCase):
         self.assertIsNone(self.server.poll())
 
 
+class StderrTailTests(unittest.TestCase):
+    def test_paths_are_removed_from_reported_output(self):
+        server = engine.Engine(["llama-server"], Path("model.gguf"))
+        server._stderr.extend([
+            "llama_model_load: error loading model '/Users/someone/Library/Application Support/x.gguf'",
+            "dyld: Library not loaded: @rpath/libggml.1.dylib from C:\\Users\\someone\\a.dll",
+            "main: exiting due to model loading error",
+        ])
+        tail = server._stderr_tail()
+        self.assertNotIn("someone", tail)
+        self.assertNotIn("x.gguf", tail)
+        self.assertNotIn("a.dll", tail)
+        self.assertIn("[path]", tail)
+        self.assertIn("exiting due to model loading error", tail)
+
+
 class FindFilesTests(unittest.TestCase):
     def test_missing_server_names_the_folder(self):
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(
@@ -251,6 +267,26 @@ class FindFilesTests(unittest.TestCase):
             with self.assertRaises(engine.EngineError) as raised:
                 engine.find_server()
         self.assertIn(folder, str(raised.exception))
+
+    def test_built_app_finds_the_server_in_its_bundle(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(
+            sys, "frozen", True, create=True
+        ), mock.patch.object(sys, "_MEIPASS", folder, create=True):
+            self.assertTrue(engine.is_bundled())
+            self.assertEqual(engine.resource_dir(), Path(folder))
+            with self.assertRaises(engine.EngineError) as raised:
+                engine.find_server()
+            # The clinician sees this message, so it names no path.
+            self.assertNotIn(folder, str(raised.exception))
+            self.assertNotIn("README", str(raised.exception))
+            server = Path(folder) / "llama" / engine.SERVER_NAME
+            server.parent.mkdir()
+            server.write_bytes(b"")
+            self.assertEqual(engine.find_server(), server)
+
+    def test_repo_checkout_is_not_bundled(self):
+        self.assertFalse(engine.is_bundled())
+        self.assertEqual(engine.resource_dir(), engine.ROOT)
 
     def test_model_path_from_the_environment(self):
         with tempfile.NamedTemporaryFile(suffix=".gguf") as model, mock.patch.dict(

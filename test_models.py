@@ -317,6 +317,18 @@ class DownloadTests(Folder):
         self.assertTrue(any(isinstance(h, models._HttpsOnlyRedirects) for h in opener.handlers))
 
 
+    def test_download_trusts_the_bundled_certifi_store(self):
+        import certifi
+
+        context = models.ssl.create_default_context(cafile=certifi.where())
+        with mock.patch.object(models.ssl, "create_default_context", return_value=context) as made:
+            opener = models._download_opener()
+        made.assert_called_once_with(cafile=certifi.where())
+        https = [h for h in opener.handlers if isinstance(h, urllib.request.HTTPSHandler)]
+        self.assertEqual(len(https), 1)
+        self.assertIs(https[0]._context, context)
+
+
 class ImportTests(Folder):
     def setUp(self):
         super().setUp()

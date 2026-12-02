@@ -29,7 +29,7 @@ from note_templates import TEMPLATES
 
 
 WINDOW_TITLE = "Clinical note generator"
-PAGE_PATH = Path(__file__).resolve().parent / "web" / "index.html"
+PAGE_PATH = engine.resource_dir() / "web" / "index.html"
 MAX_PDF_BYTES = 20 * 1024 * 1024
 # Template ids are short words. A longer value is refused without being echoed.
 MAX_TEMPLATE_CHARS = 64
@@ -465,7 +465,7 @@ def main(argv: Optional[list] = None) -> None:
         print("Usage: python app.py", file=sys.stderr)
         raise SystemExit(0 if args[0] in ("-h", "--help") else 2)
     if not PAGE_PATH.is_file():
-        raise SystemExit("Missing the page file: %s" % PAGE_PATH)
+        raise SystemExit("The app's page file is missing. Reinstall Note Generator.")
 
     import webview
 

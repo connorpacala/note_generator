@@ -19,6 +19,7 @@ import json
 import os
 import platform
 import shutil
+import ssl
 import subprocess
 import sys
 import threading
@@ -294,9 +295,22 @@ class _HttpsOnlyRedirects(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+def _tls_context() -> ssl.SSLContext:
+    """Trust certifi's certificate authorities.
+
+    The built app's Python has no CA store of its own; the default paths it
+    knows point into the build machine. certifi ships one inside the app.
+    """
+    import certifi
+
+    return ssl.create_default_context(cafile=certifi.where())
+
+
 def _download_opener() -> urllib.request.OpenerDirector:
     # build_opener adds a ProxyHandler with the system's proxy settings.
-    return urllib.request.build_opener(_HttpsOnlyRedirects())
+    return urllib.request.build_opener(
+        urllib.request.HTTPSHandler(context=_tls_context()), _HttpsOnlyRedirects()
+    )
 
 
 _STOPPED = "The download stopped. Try again to continue where it left off."

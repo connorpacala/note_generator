@@ -1,4 +1,6 @@
 pypdf==6.19.0
+# Certificate authorities for the model download; the built app has no other CA store.
+certifi==2026.11.20
 # Inference runs in llama.cpp's llama-server on this machine (see README, step 1).
 # No cloud model client is installed.
 

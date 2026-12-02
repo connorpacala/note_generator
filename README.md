@@ -27,7 +27,7 @@ On a Mac with Apple Silicon, llama.cpp uses the GPU automatically.
 
 ## 1. Set up the local engine
 
-This step is for running from the repository. The desktop app planned in `DESKTOP_APP_PLAN.md` will include the engine and set up the model itself.
+This step is for running from the repository. The built Mac app (see [Install the Mac app](#install-the-mac-app-pilot)) includes the engine and sets up the model itself.
 
 **Engine.** Download build `b12359` (llama.cpp `v1.0.0`) from https://github.com/ggml-org/llama.cpp/releases/tag/b12359 and unpack it into `vendor/llama/`, so the server is at `vendor/llama/llama-server` (`llama-server.exe` on Windows). Check the archive's SHA-256 first:
 
@@ -159,6 +159,29 @@ python app.py
 This opens the app's window and starts loading the model in the background. Choose **Initial evaluation** or **Follow-up** at the top, click to choose the completed PDF or drop it on the window from Finder, then press the generate button. The window opens on **Follow-up** each time. The draft appears below with a **Copy** button. Close the window or press Cmd+Q to quit; the engine stops with it.
 
 The window is not a web page: there is no web server, and nothing else on the computer or the network can reach it. The PDF is read from where it is and is not copied. The page inside the window cannot load anything from the internet.
+
+## Install the Mac app (pilot)
+
+The pilot app is for a Mac with Apple Silicon and macOS 13.3 or newer. It is signed ad hoc, not by a registered Apple developer, and not notarized, so macOS asks once before it opens.
+
+1. Open `Note-Generator-<version>.dmg` and drag **Note Generator** to **Applications**.
+2. Open **Note Generator** from Applications. macOS says it cannot check the app. Close the message. Do not choose **Move to Trash**.
+3. Within the next hour, open **System Settings > Privacy & Security**, scroll to **Security**, and click **Open Anyway** next to the Note Generator message. Enter your password if asked. The button is offered for about an hour after step 2; if it is missing, repeat step 2.
+4. The message appears again, now with an **Open** button. Click **Open**.
+
+On macOS 13 and 14 you can instead Control-click the app in Applications, choose **Open**, and then **Open** again.
+
+After that the app opens normally. On first run it offers to download the model (one network request, no patient data) or to import a `.gguf` file you already have.
+
+### Build the Mac app
+
+On an Apple Silicon Mac with [python.org Python 3.14](https://www.python.org/downloads/macos/) and the Xcode command line tools:
+
+```bash
+./build_mac.sh
+```
+
+The script makes a Python 3.14 environment in `build/venv`, runs the tests, downloads the pinned llama.cpp release and checks its SHA-256, runs PyInstaller (`note_generator.spec`), copies in only `llama-server` and the libraries it loads, signs the app ad hoc, and checks that no file in it loads a library from outside the app or needs macOS newer than 13.3. The result is `build/Note-Generator-<version>.dmg`. Set `NOTE_APP_VERSION` to change the version, and `PYTHON` to use another python.org 3.14.
 
 ## What stays on this computer
 

@@ -4,8 +4,9 @@ This module starts llama-server itself, on a random loopback port with a
 random key, and stops it when the program exits. Prompt text is sent only to
 that server. Nothing here reads OLLAMA_HOST or talks to Ollama.
 
-In a developer checkout the server comes from vendor/llama/ (see README) and
-the model is the installed pinned model (models.py), or NOTE_MODEL_PATH.
+In a developer checkout the server comes from vendor/llama/ (see README). In the
+built app it comes from the bundle's llama/ folder. The model is the installed
+pinned model (models.py), or NOTE_MODEL_PATH.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import atexit
 import collections
 import json
 import os
+import re
 import secrets
 import signal
 import socket
@@ -29,6 +31,8 @@ from typing import Optional, Sequence
 
 ROOT = Path(__file__).resolve().parent
 VENDOR_DIR = ROOT / "vendor" / "llama"
+# The built app's engine folder, inside the bundle (see note_generator.spec).
+BUNDLED_ENGINE_FOLDER = "llama"
 SERVER_NAME = "llama-server.exe" if sys.platform == "win32" else "llama-server"
 
 # Context window for each request, in tokens.
@@ -66,6 +70,13 @@ CUT_OFF_MESSAGE = (
 )
 
 
+# A file path in server output: a quoted string with a slash in it (paths can
+# hold spaces), or an unquoted absolute, home-relative or Windows drive path.
+_PATH_PATTERN = re.compile(
+    r"""'[^'\n]*[\\/][^'\n]*'|"[^"\n]*[\\/][^"\n]*"|(?:~|[A-Za-z]:)?[\\/][^\s'"`]*[\\/][^\s'"`]*"""
+)
+
+
 class EngineError(RuntimeError):
     """The local engine could not start or could not draft the text."""
 
@@ -98,8 +109,24 @@ def models_dir() -> Path:
     return app_data_dir() / "models"
 
 
+def is_bundled() -> bool:
+    """Return True when running as the built app (PyInstaller), not from the repo."""
+    return bool(getattr(sys, "frozen", False)) and hasattr(sys, "_MEIPASS")
+
+
+def resource_dir() -> Path:
+    """Return the folder that holds the app's own files: the bundle, or the repo."""
+    return Path(sys._MEIPASS) if is_bundled() else ROOT
+
+
 def find_server() -> Path:
-    """Return the llama-server binary from vendor/llama/, or raise."""
+    """Return the llama-server binary from the bundle or vendor/llama/, or raise."""
+    if is_bundled():
+        path = resource_dir() / BUNDLED_ENGINE_FOLDER / SERVER_NAME
+        if not path.is_file():
+            # No path in the message: the app shows it to the clinician.
+            raise EngineError("The app's local engine is missing. Reinstall Note Generator.")
+        return path
     path = VENDOR_DIR / SERVER_NAME
     if not path.is_file():
         raise EngineError(
@@ -316,8 +343,13 @@ class Engine:
             pass  # The pipe was closed when the server was stopped.
 
     def _stderr_tail(self, lines: int = 3) -> str:
+        """Return the server's last output lines, with file paths removed.
+
+        The text is shown to the clinician, and a path can carry the user name
+        or a file name (see "No paths in error messages", HANDOFF.md).
+        """
         useful = [line for line in list(self._stderr) if line.strip()]
-        return " ".join(useful[-lines:])[:500]
+        return _PATH_PATTERN.sub("[path]", " ".join(useful[-lines:]))[:500]
 
     def _wait_until_ready(self, port: int, key: str, timeout: float) -> bool:
         deadline = time.monotonic() + timeout
