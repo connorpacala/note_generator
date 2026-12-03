@@ -155,7 +155,7 @@ case "$rpaths" in
   *) fail "llama-server lost its @loader_path rpath" ;;
 esac
 # 4. The data the app reads at run time is in the bundle.
-for data in web/index.html certifi/cacert.pem; do
+for data in web/index.html certifi/cacert.pem licenses/Apache-2.0.txt; do
   [ -s "$APP/Contents/Resources/$data" ] || fail "$data is missing from the app"
 done
 

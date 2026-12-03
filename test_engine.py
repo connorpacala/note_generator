@@ -85,6 +85,8 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(request["max_tokens"], engine.NOTE_TOKENS)
         for name, value in engine.SAMPLING.items():
             self.assertEqual(request[name], value)
+        # A repeat penalty made the 8B model drop entered exam findings.
+        self.assertEqual(request["repeat_penalty"], 1.0)
         self.assertEqual(
             [message["role"] for message in request["messages"]], ["system", "user"]
         )

@@ -99,34 +99,40 @@ class PinnedListTests(unittest.TestCase):
             self.assertRegex(model.url, r"/resolve/[0-9a-f]{40}/" + model.file_name.replace(".", r"\.") + "$")
             self.assertRegex(model.sha256, r"^[0-9a-f]{64}$")
 
-    def test_reviewed_3b_file_is_pinned(self):
-        model = models.MODELS["llama-3.2-3b"]
-        self.assertEqual(model.size, 2_019_377_696)
-        self.assertEqual(model.sha256, "6c1a2b41161032677be168d354123594c0e6e67d2b9227c84f296ad037c728ff")
+    def test_apache_files_are_pinned(self):
+        self.assertEqual(sorted(models.MODELS), ["ministral-3-3b", "ministral-3-8b"])
+        for model in models.MODELS.values():
+            self.assertIn("huggingface.co/mistralai/", model.url)
+        small = models.MODELS["ministral-3-3b"]
+        self.assertEqual(small.size, 2_147_023_008)
+        self.assertEqual(small.sha256, "9ed150d4367e68df0ac8e1540f6ddc65b42d0ee26378329d1ecbca60f93fc5f8")
+        large = models.MODELS["ministral-3-8b"]
+        self.assertEqual(large.size, 5_198_911_904)
+        self.assertEqual(large.sha256, "33e7a72cf5e6e2cfc2f2847075acc013d68bba023e35310cef86b5cf8fdca761")
 
     def test_default_choice(self):
-        self.assertEqual(models.default_model_id(8 * GIB, True), "llama-3.2-3b")
-        self.assertEqual(models.default_model_id(16 * GIB, True), "llama-3.1-8b")
+        self.assertEqual(models.default_model_id(8 * GIB, True), "ministral-3-3b")
+        self.assertEqual(models.default_model_id(16 * GIB, True), "ministral-3-8b")
         # A "16 GB" PC reports a little under 16 GiB.
-        self.assertEqual(models.default_model_id(int(15.8 * GIB), True), "llama-3.1-8b")
-        self.assertEqual(models.default_model_id(36 * GIB, True), "llama-3.1-8b")
+        self.assertEqual(models.default_model_id(int(15.8 * GIB), True), "ministral-3-8b")
+        self.assertEqual(models.default_model_id(36 * GIB, True), "ministral-3-8b")
         # Memory alone is not enough: no usable GPU gets the small model.
-        self.assertEqual(models.default_model_id(32 * GIB, False), "llama-3.2-3b")
+        self.assertEqual(models.default_model_id(32 * GIB, False), "ministral-3-3b")
         # Memory that could not be read.
-        self.assertEqual(models.default_model_id(0, True), "llama-3.2-3b")
+        self.assertEqual(models.default_model_id(0, True), "ministral-3-3b")
 
 
 
 class InstalledTests(Folder):
     def test_describe_marks_one_default_and_partial_downloads(self):
         listed = models.describe(8 * GIB, True)
-        self.assertEqual([m["id"] for m in listed if m["default"]], ["llama-3.2-3b"])
+        self.assertEqual([m["id"] for m in listed if m["default"]], ["ministral-3-3b"])
         self.assertEqual({m["partial"] for m in listed}, {0})
         self.models_dir.mkdir()
-        big = models.MODELS["llama-3.1-8b"]
+        big = models.MODELS["ministral-3-8b"]
         (self.models_dir / (big.file_name + ".part")).write_bytes(b"GGUF1234")
         partial = {m["id"]: m["partial"] for m in models.describe(8 * GIB, True)}
-        self.assertEqual(partial["llama-3.1-8b"], 8)
+        self.assertEqual(partial["ministral-3-8b"], 8)
 
     def test_installed_needs_the_pinned_size(self):
         small, large = tiny_model("small"), tiny_model("large", CONTENT * 2, min_ram=16 * GIB)
@@ -293,6 +299,24 @@ class DownloadTests(Folder):
             models.download(self.model, models.Progress(), FakeOpener(response))
         self.assertIn("continue where it left off", str(raised.exception))
         self.assertEqual(self.part.stat().st_size, 1000)
+
+    def test_install_removes_retired_llama_files_only(self):
+        self.models_dir.mkdir()
+        retired = [self.models_dir / (name + suffix) for name in models.RETIRED_FILE_NAMES for suffix in ("", ".part", ".import")]
+        for path in retired:
+            path.write_bytes(b"old")
+        kept = self.models_dir / "someone-elses.gguf"
+        kept.write_bytes(b"keep")
+        models.download(self.model, models.Progress(), FakeOpener(FakeResponse(CONTENT)))
+        self.assertEqual(sorted(p.name for p in self.models_dir.iterdir()), ["someone-elses.gguf", "tiny.gguf"])
+
+    def test_failed_install_keeps_retired_files(self):
+        self.models_dir.mkdir()
+        old = self.models_dir / models.RETIRED_FILE_NAMES[0]
+        old.write_bytes(b"old")
+        with self.assertRaises(models.SetupError):
+            models.download(self.model, models.Progress(), FakeOpener(FakeResponse(b"GGUF" + b"x" * (len(CONTENT) - 4))))
+        self.assertTrue(old.exists())
 
     def test_install_removes_leftover_partials(self):
         other = tiny_model("other")

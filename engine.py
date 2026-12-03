@@ -41,14 +41,15 @@ CONTEXT_TOKENS = 8192
 # needs more is stopped and reported as cut off.
 NOTE_TOKENS = 2048
 TEMPERATURE = 0.2
-# Ollama's sampling defaults, which the reviewed notes were drafted with.
-# llama-server's own defaults differ (top_p 0.95, min_p 0.05, no repeat penalty).
+# Sampling for the pinned Ministral 3 models. No repeat penalty: a note repeats
+# the form's own words, and with Ollama's penalty (1.1) the 8B model wrote
+# "Objective: Not documented" over entered exam findings in 6 of 16 drafts of
+# the sample form, against 0 of 24 without it (2026-12-02).
 SAMPLING = {
     "top_k": 40,
-    "top_p": 0.9,
+    "top_p": 0.95,
     "min_p": 0.0,
-    "repeat_penalty": 1.1,
-    "repeat_last_n": 64,
+    "repeat_penalty": 1.0,
 }
 # Loading a model from a cold disk can take a while on a small machine.
 START_TIMEOUT_SECONDS = 180

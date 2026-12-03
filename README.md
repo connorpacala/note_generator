@@ -4,22 +4,24 @@ This program drafts a psychiatric clinical note from a completed fillable PDF. I
 
 The model runs in [llama.cpp](https://github.com/ggml-org/llama.cpp)'s `llama-server`, which the app starts and stops itself. It listens only on `127.0.0.1`, on a random port, with a random key, and it is started in offline mode. Ollama is not needed. Encounter text is not sent to a cloud model API. Running locally is one safeguard for protected health information. It does not by itself make a clinic HIPAA compliant. Store notes, control access, and handle devices under your own policies.
 
-The default model is text-only, so the PDF is not uploaded. The app reads completed form fields on this machine and puts those answers in the prompt. Blank fields and unchecked boxes are omitted.
+The app uses the models as text-only (their image input is never loaded), so the PDF is not uploaded. The app reads completed form fields on this machine and puts those answers in the prompt. Blank fields and unchecked boxes are omitted.
 
 ## What you need
 
 - Python 3.9 or newer
 - A Mac with Apple Silicon and macOS 13.3 or newer, or a Windows PC
 - The pinned llama.cpp release, set up in step 1
-- A model file (`.gguf`): about 5 GB for the default model, 2 GB for the smaller one
+- A model file (`.gguf`): about 5.2 GB for the larger model, 2.1 GB for the smaller one
 - A completed copy of the psychiatric medication-management follow-up SOAP form, or the included sample at `samples/sample-followup.pdf`. See [Note templates](#note-templates) for initial evaluations.
 
 Models:
 
 | Machine | Model |
 | --- | --- |
-| Mac with Apple Silicon and 16 GB or more | Llama 3.1 8B Instruct, Q4_K_M (about 4.9 GB) |
-| Everything else, including any Windows PC for now | Llama 3.2 3B Instruct, Q4_K_M (about 2.0 GB) |
+| Mac with Apple Silicon and 16 GB or more | Ministral 3 8B Instruct (2512), Q4_K_M (about 5.2 GB) |
+| Everything else, including any Windows PC for now | Ministral 3 3B Instruct (2512), Q4_K_M (about 2.1 GB) |
+
+Both are Mistral AI's own GGUF files, under the Apache 2.0 license. A copy of the license is in `licenses/Apache-2.0.txt` and in the built app.
 
 The app picks the default for the computer and lets you choose the other one. Windows GPU detection comes with the Windows build.
 
@@ -60,11 +62,7 @@ Either way the file is checked against a SHA-256 pinned in `models.py` before it
 - macOS: `~/Library/Application Support/Note Generator/models`
 - Windows: `%LOCALAPPDATA%\Note Generator\models`
 
-Only the pinned files are used; another `.gguf` in that folder is ignored. For development, `NOTE_MODEL_PATH` overrides all of this with any `.gguf` file. If Ollama already downloaded `llama3.1:8b` on this machine, its model file works as it is (it is not the same file as the pinned 8B download):
-
-```bash
-export NOTE_MODEL_PATH=~/.ollama/models/blobs/sha256-667b0c1932bc6ffc593ed1d03f895bf2dc8dc6df21db3042284a6f4416b06a29
-```
+Only the pinned files are used; another `.gguf` in that folder is ignored, except that the Llama files an earlier version of this app installed are deleted once a current model is installed. For development, `NOTE_MODEL_PATH` overrides all of this with any `.gguf` file.
 
 `vendor/` and `*.gguf` are in `.gitignore`, so neither is committed.
 
@@ -200,7 +198,7 @@ Some things outside this app can still move text off the machine:
 
 ## Choose a different local model
 
-The setup panel offers the two pinned models. To use any other `.gguf` file, set `NOTE_MODEL_PATH` to it. On an 8 GB Mac, use Llama 3.2 3B Instruct (Q4_K_M).
+The setup panel offers the two pinned models. To use any other `.gguf` file, set `NOTE_MODEL_PATH` to it. On an 8 GB Mac, use Ministral 3 3B Instruct (Q4_K_M).
 
 Windows (PowerShell):
 

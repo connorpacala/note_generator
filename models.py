@@ -55,38 +55,47 @@ class Model:
     min_ram_bytes: int
 
 
-# Both from bartowski's GGUF repositories on Hugging Face, at a fixed commit.
-# The hash check, not the URL, is what guarantees the content.
+# Both are Mistral's own GGUF files on Hugging Face, Apache 2.0, at a fixed commit.
+# The hash check, not the URL, is what guarantees the content. The repositories
+# also hold a vision projector (mmproj); the app never loads it.
 MODELS = {
     model.id: model
     for model in (
         Model(
-            id="llama-3.2-3b",
-            label="Llama 3.2 3B Instruct",
-            file_name="Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+            id="ministral-3-3b",
+            label="Ministral 3 3B Instruct",
+            file_name="Ministral-3-3B-Instruct-2512-Q4_K_M.gguf",
             url=(
-                "https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/"
-                "5ab33fa94d1d04e903623ae72c95d1696f09f9e8/Llama-3.2-3B-Instruct-Q4_K_M.gguf"
+                "https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-GGUF/resolve/"
+                "eb599d408350ea2bb60452cb86be7c7b2fc28227/Ministral-3-3B-Instruct-2512-Q4_K_M.gguf"
             ),
-            size=2_019_377_696,
-            sha256="6c1a2b41161032677be168d354123594c0e6e67d2b9227c84f296ad037c728ff",
+            size=2_147_023_008,
+            sha256="9ed150d4367e68df0ac8e1540f6ddc65b42d0ee26378329d1ecbca60f93fc5f8",
             min_ram_bytes=0,
         ),
         Model(
-            id="llama-3.1-8b",
-            label="Llama 3.1 8B Instruct",
-            file_name="Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf",
+            id="ministral-3-8b",
+            label="Ministral 3 8B Instruct",
+            file_name="Ministral-3-8B-Instruct-2512-Q4_K_M.gguf",
             url=(
-                "https://huggingface.co/bartowski/Meta-Llama-3.1-8B-Instruct-GGUF/resolve/"
-                "bf5b95e96dac0462e2a09145ec66cae9a3f12067/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf"
+                "https://huggingface.co/mistralai/Ministral-3-8B-Instruct-2512-GGUF/resolve/"
+                "0102285ad796bd99af90f58de616092e5630e970/Ministral-3-8B-Instruct-2512-Q4_K_M.gguf"
             ),
-            size=4_920_739_232,
-            sha256="7b064f5842bf9532c91456deda288a1b672397a54fa729aa665952863033557c",
+            size=5_198_911_904,
+            sha256="33e7a72cf5e6e2cfc2f2847075acc013d68bba023e35310cef86b5cf8fdca761",
             # A "16 GB" Mac reports exactly 16 GiB; a 16 GB PC reports a little less.
             min_ram_bytes=15 * GIB,
         ),
     )
 }
+
+
+# Model files an earlier version of the app installed (the Llama models it pinned
+# before 2026-12-02). They are deleted once a current model is installed.
+RETIRED_FILE_NAMES = (
+    "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+    "Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf",
+)
 
 
 class SetupError(RuntimeError):
@@ -251,13 +260,21 @@ def partial_bytes(model: Model) -> int:
 
 
 def _remove_leftovers() -> None:
-    """Once a model is installed, partial downloads and copies of any model are of no further use."""
-    for model in MODELS.values():
-        for path in (_part_path(model), _import_path(model)):
-            try:
-                path.unlink()
-            except OSError:
-                pass
+    """Once a model is installed, delete files of no further use.
+
+    These are partial downloads and copies of any current model, and the retired
+    models an earlier version installed, with their partial files. Only these
+    exact names in the app's own models folder are deleted; any other file there
+    is left alone.
+    """
+    folder = engine.models_dir()
+    paths = [path for model in MODELS.values() for path in (_part_path(model), _import_path(model))]
+    paths += [folder / (name + suffix) for name in RETIRED_FILE_NAMES for suffix in ("", ".part", ".import")]
+    for path in paths:
+        try:
+            path.unlink()
+        except OSError:
+            pass
 
 
 def _verify_and_place(model: Model, part: Path, progress: Progress) -> Path:

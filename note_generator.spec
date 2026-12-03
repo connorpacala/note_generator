@@ -15,7 +15,11 @@ a = Analysis(
     ["app.py"],
     pathex=[],
     binaries=[],
-    datas=[("web/index.html", "web")],
+    datas=[
+        ("web/index.html", "web"),
+        # The pinned models' license (Mistral AI, Apache 2.0); see models.py.
+        ("licenses/Apache-2.0.txt", "licenses"),
+    ],
     hiddenimports=[],
     hookspath=[],
     runtime_hooks=[],

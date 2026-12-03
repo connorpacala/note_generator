@@ -11,6 +11,7 @@ __pycache__/
 *.txt
 !requirements.txt
 !requirements-build.txt
+!licenses/Apache-2.0.txt
 !samples/*.pdf
 !samples/*.txt
 
@@ -20,3 +21,6 @@ vendor/
 
 # Build output (build_mac.sh).
 build/
+
+# macOS Finder metadata.
+.DS_Store
