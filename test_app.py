@@ -14,12 +14,13 @@ from pathlib import Path
 from unittest import mock
 
 import app
+import encounter_text
 import main
 from note_templates import TEMPLATES
 
 
 ROOT = Path(__file__).resolve().parent
-SAMPLE_PDF = ROOT / "samples" / "sample-followup.pdf"
+SAMPLE = ROOT / "samples" / "sample-followup-notes.txt"
 PAGE = ROOT / "web" / "index.html"
 PAGE_POLICY = (
     "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; "
@@ -57,63 +58,73 @@ class BridgeTests(unittest.TestCase):
 
     def _choose(self, path) -> dict:
         self.chosen = str(path) if path else None
-        return self.api.choose_pdf()
+        return self.api.choose_notes()
 
     def test_page_gets_only_the_name_size_and_selection(self):
-        result = self._choose(SAMPLE_PDF)
+        result = self._choose(SAMPLE)
         self.assertEqual(
             result,
-            {"name": SAMPLE_PDF.name, "size": SAMPLE_PDF.stat().st_size, "selection": 1},
+            {"name": SAMPLE.name, "size": SAMPLE.stat().st_size, "selection": 1},
         )
 
     def test_cancelled_dialog_keeps_nothing(self):
         self.assertEqual(self._choose(None), {})
-        self.assertEqual(self.api.generate("followup", 0), {"error": "Choose a completed PDF first."})
+        self.assertEqual(self.api.generate("followup", 0), {"error": "Choose a notes file first."})
 
-    def test_non_pdf_is_rejected(self):
-        result = self._choose(self._file("notes.pdf", b"hello"))
-        self.assertEqual(result, {"error": "That file does not look like a PDF."})
+    def test_non_text_files_are_rejected(self):
+        for name, data in (
+            ("pdf.txt", b"%PDF-1.7\n"),
+            ("rtf.txt", b"{\\rtf1\\ansi notes}"),
+            ("docx.txt", b"PK\x03\x04rest"),
+            ("doc.txt", b"\xd0\xcf\x11\xe0rest"),
+            ("bin.txt", b"notes\x00\x01"),
+        ):
+            self.assertEqual(self._choose(self._file(name, data)), {"error": encounter_text.NOT_PLAIN_TEXT}, name)
 
-    def test_pdf_over_20_mb_is_rejected(self):
-        path = self._file("big.pdf", b"%PDF-1.7\n")
+    def test_only_txt_names_are_accepted(self):
+        for name in ("visit.pdf", "visit.docx", "visit", "visit.txt.pdf"):
+            result = self._choose(self._file(name, SAMPLE.read_bytes()))
+            self.assertEqual(result, {"error": encounter_text.NOT_TXT}, name)
+        self.assertIn("selection", self._choose(self._file("VISIT.TXT", SAMPLE.read_bytes())))
+
+    def test_empty_file_is_rejected(self):
+        self.assertEqual(self._choose(self._file("visit.txt", b" \n\n")), {"error": encounter_text.EMPTY})
+
+    def test_file_over_the_size_cap_is_rejected(self):
+        path = self._file("big.txt", b"a")
         with path.open("r+b") as handle:
-            handle.truncate(app.MAX_PDF_BYTES + 1)
-        self.assertEqual(self._choose(path), {"error": "That PDF is larger than 20 MB."})
+            handle.truncate(encounter_text.MAX_NOTES_BYTES + 1)
+        self.assertEqual(self._choose(path), {"error": encounter_text.TOO_LARGE})
 
     def test_missing_file_is_rejected(self):
-        result = self._choose(Path(self.tmp.name) / "gone.pdf")
+        result = self._choose(Path(self.tmp.name) / "gone.txt")
         self.assertEqual(result, {"error": "That file could not be found."})
 
     def test_generate_reads_the_kept_file_with_the_template(self):
-        selection = self._choose(SAMPLE_PDF)["selection"]
-        draft = main.DraftNote(text="note", template="initial", warning="check it")
-        with mock.patch.object(app, "generate_note_from_pdf", return_value=draft) as generate:
+        selection = self._choose(SAMPLE)["selection"]
+        draft = main.DraftNote(text="note", template="initial")
+        with mock.patch.object(app, "generate_note_from_text", return_value=draft) as generate:
             result = self.api.generate("initial", selection)
         self.assertEqual(
             result,
-            {
-                "note": "note",
-                "template": "initial",
-                "note_title": TEMPLATES["initial"].note_title,
-                "warning": "check it",
-            },
+            {"note": "note", "template": "initial", "note_title": TEMPLATES["initial"].note_title},
         )
-        self.assertEqual(generate.call_args[0][0], SAMPLE_PDF.read_bytes())
-        self.assertEqual(generate.call_args.kwargs, {"name": SAMPLE_PDF.name, "template": "initial"})
+        self.assertEqual(generate.call_args[0][0], SAMPLE.read_bytes())
+        self.assertEqual(generate.call_args.kwargs, {"template": "initial"})
 
     def test_generate_refuses_a_file_the_page_does_not_show(self):
-        first = self._choose(SAMPLE_PDF)["selection"]
-        second = self._choose(self._file("other.pdf", SAMPLE_PDF.read_bytes()))["selection"]
+        first = self._choose(SAMPLE)["selection"]
+        second = self._choose(self._file("other.txt", SAMPLE.read_bytes()))["selection"]
         self.assertNotEqual(first, second)
-        with mock.patch.object(app, "generate_note_from_pdf") as generate:
+        with mock.patch.object(app, "generate_note_from_text") as generate:
             for stale in (first, None, "2", True, 2.0):
                 self.assertEqual(self.api.generate("followup", stale), {"error": app.NOT_CURRENT_FILE})
         generate.assert_not_called()
 
     def test_unknown_template_is_rejected_without_echo(self):
-        selection = self._choose(SAMPLE_PDF)["selection"]
+        selection = self._choose(SAMPLE)["selection"]
         long_value = "bogus" + "x" * 500
-        with mock.patch.object(app, "generate_note_from_pdf") as generate:
+        with mock.patch.object(app, "generate_note_from_text") as generate:
             for template in ("bogus", long_value, None, ["followup"]):
                 result = self.api.generate(template, selection)
                 self.assertTrue(result["error"].startswith("Unknown note template."))
@@ -121,30 +132,48 @@ class BridgeTests(unittest.TestCase):
         generate.assert_not_called()
 
     def test_file_changed_after_choosing_is_checked_again(self):
-        path = self._file("visit.pdf", SAMPLE_PDF.read_bytes())
+        path = self._file("visit.txt", SAMPLE.read_bytes())
         selection = self._choose(path)["selection"]
-        path.write_bytes(b"not a pdf")
-        with mock.patch.object(app, "generate_note_from_pdf") as generate:
+        path.write_bytes(b"%PDF-1.7\n")
+        with mock.patch.object(app, "generate_note_from_text") as generate:
             self.assertEqual(
-                self.api.generate("followup", selection), {"error": "That file does not look like a PDF."}
+                self.api.generate("followup", selection), {"error": encounter_text.NOT_PLAIN_TEXT}
             )
         generate.assert_not_called()
 
+    def test_undecodable_notes_do_not_show_their_bytes(self):
+        """A decode error's own text holds bytes of the notes; the page gets a fixed message."""
+        path = self._file("visit.txt", SAMPLE.read_bytes())
+        selection = self._choose(path)["selection"]
+        path.write_bytes("Pt Jane Roe, sertraline 50 mg \u2019".encode("cp1252") + b"\x81")
+        with mock.patch.object(main, "generate_from_prompt") as model:
+            result = self.api.generate("followup", selection)
+        self.assertEqual(result, {"error": encounter_text.NOT_UTF8})
+        model.assert_not_called()
+
+    def test_notes_reach_the_model_between_markers(self):
+        selection = self._choose(SAMPLE)["selection"]
+        with mock.patch.object(main, "generate_from_prompt", return_value="note") as model:
+            self.assertEqual(self.api.generate("followup", selection)["note"], "note")
+        prompt = model.call_args[0][0]
+        self.assertIn(encounter_text.NOTES_START + "\nSAMPLE-001", prompt)
+        self.assertTrue(prompt.endswith(encounter_text.REMINDER))
+
     def test_file_gone_while_reading_does_not_show_its_path(self):
-        path = self._file("visit.pdf", SAMPLE_PDF.read_bytes())
+        path = self._file("visit.txt", SAMPLE.read_bytes())
         selection = self._choose(path)["selection"]
         missing = FileNotFoundError(2, "No such file or directory", str(path))
-        with mock.patch.object(Path, "read_bytes", side_effect=missing):
+        with mock.patch.object(Path, "open", side_effect=missing):
             result = self.api.generate("followup", selection)
         self.assertEqual(result, {"error": "That file could not be opened."})
 
     def test_clear_forgets_the_file(self):
-        selection = self._choose(SAMPLE_PDF)["selection"]
-        self.api.clear_pdf()
-        self.assertEqual(self.api.generate("followup", selection), {"error": "Choose a completed PDF first."})
+        selection = self._choose(SAMPLE)["selection"]
+        self.api.clear_notes()
+        self.assertEqual(self.api.generate("followup", selection), {"error": "Choose a notes file first."})
 
     def test_one_note_at_a_time(self):
-        selection = self._choose(SAMPLE_PDF)["selection"]
+        selection = self._choose(SAMPLE)["selection"]
         started = threading.Event()
         release = threading.Event()
 
@@ -153,26 +182,26 @@ class BridgeTests(unittest.TestCase):
             release.wait(5)
             return main.DraftNote(text="note", template="followup")
 
-        with mock.patch.object(app, "generate_note_from_pdf", side_effect=slow):
+        with mock.patch.object(app, "generate_note_from_text", side_effect=slow):
             first = threading.Thread(target=self.api.generate, args=("followup", selection))
             first.start()
             self.assertTrue(started.wait(5))
             self.assertIn("already being generated", self.api.generate("followup", selection)["error"])
-            self.assertIn("Wait for it to finish", self._choose(SAMPLE_PDF)["error"])
+            self.assertIn("Wait for it to finish", self._choose(SAMPLE)["error"])
             release.set()
             first.join(5)
 
     def test_engine_errors_are_shown(self):
-        selection = self._choose(SAMPLE_PDF)["selection"]
-        with mock.patch.object(app, "generate_note_from_pdf", side_effect=RuntimeError("Model failed.")):
+        selection = self._choose(SAMPLE)["selection"]
+        with mock.patch.object(app, "generate_note_from_text", side_effect=RuntimeError("Model failed.")):
             self.assertEqual(self.api.generate("followup", selection), {"error": "Model failed."})
 
     def test_unexpected_errors_do_not_reach_the_page_or_the_log(self):
-        selection = self._choose(SAMPLE_PDF)["selection"]
-        with mock.patch.object(app, "generate_note_from_pdf", side_effect=KeyError("secret")):
+        selection = self._choose(SAMPLE)["selection"]
+        with mock.patch.object(app, "generate_note_from_text", side_effect=KeyError("secret")):
             with mock.patch("sys.stderr") as stderr:
                 result = self.api.generate("followup", selection)
-        self.assertEqual(result, {"error": "Could not generate a note from that PDF."})
+        self.assertEqual(result, {"error": "Could not generate a note from that file."})
         logged = "".join(str(call) for call in stderr.mock_calls)
         self.assertIn("KeyError", logged)
         self.assertNotIn("secret", logged)
@@ -187,8 +216,8 @@ class BridgeSurfaceTests(unittest.TestCase):
             {f.__name__: list(inspect.signature(f).parameters) for f in functions},
             {
                 "status": [],
-                "choose_pdf": [],
-                "clear_pdf": [],
+                "choose_notes": [],
+                "clear_notes": [],
                 "generate": ["template", "selection"],
                 "copy": ["text"],
                 "setup_status": [],
@@ -208,7 +237,7 @@ class BridgeSurfaceTests(unittest.TestCase):
         self.assertEqual(
             [f.__name__ for f in exposed],
             [
-                "status", "choose_pdf", "clear_pdf", "generate", "copy",
+                "status", "choose_notes", "clear_notes", "generate", "copy",
                 "setup_status", "setup_download", "setup_import", "setup_cancel",
             ],
         )
@@ -239,40 +268,55 @@ class DropTests(unittest.TestCase):
         return self.window.run_js.call_args[0][0]
 
     def test_full_path_comes_from_pywebview(self):
-        event = {"dataTransfer": {"files": [{"name": "v.pdf", "pywebviewFullPath": "/x/v.pdf"}]}}
-        self.assertEqual(app.dropped_pdf_path(event), Path("/x/v.pdf"))
+        event = {"dataTransfer": {"files": [{"name": "v.txt", "pywebviewFullPath": "/x/v.txt"}]}}
+        self.assertEqual(app.dropped_path(event), Path("/x/v.txt"))
 
     def test_drop_without_a_path_is_ignored(self):
-        self.assertIsNone(app.dropped_pdf_path({"dataTransfer": {"files": [{"name": "v.pdf"}]}}))
-        self.assertIsNone(app.dropped_pdf_path({}))
+        self.assertIsNone(app.dropped_path({"dataTransfer": {"files": [{"name": "v.txt"}]}}))
+        self.assertIsNone(app.dropped_path({}))
 
     def test_native_drop_tells_the_page_the_name(self):
-        self.api.drops += [(SAMPLE_PDF.name, str(SAMPLE_PDF))]
-        self.api.on_drop(self._event(SAMPLE_PDF))
+        self.api.drops += [(SAMPLE.name, str(SAMPLE))]
+        self.api.on_drop(self._event(SAMPLE))
         script = self._sent()
-        self.assertIn('"name": "%s"' % SAMPLE_PDF.name, script)
-        self.assertNotIn(str(SAMPLE_PDF.parent), script)
+        self.assertIn('"name": "%s"' % SAMPLE.name, script)
+        self.assertNotIn(str(SAMPLE.parent), script)
         self.window.evaluate_js.assert_not_called()
 
     def test_path_the_system_did_not_report_is_refused(self):
-        self.api.on_drop(self._event(SAMPLE_PDF))
+        self.api.on_drop(self._event(SAMPLE))
         self.assertIn("error", self._sent())
-        self.assertNotIn(SAMPLE_PDF.name, self._sent())
-        with mock.patch.object(app, "generate_note_from_pdf") as generate:
-            self.assertEqual(self.api.generate("followup", 0), {"error": "Choose a completed PDF first."})
+        self.assertNotIn(SAMPLE.name, self._sent())
+        with mock.patch.object(app, "generate_note_from_text") as generate:
+            self.assertEqual(self.api.generate("followup", 0), {"error": "Choose a notes file first."})
         generate.assert_not_called()
 
+    def test_dropped_file_must_be_txt(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        for name, accepted in (("visit.pdf", False), ("visit.TXT", True), ("visit.txt.pdf", False)):
+            path = Path(tmp.name) / name
+            path.write_bytes(SAMPLE.read_bytes())
+            self.api.drops += [(name, str(path))]
+            self.api.on_drop(self._event(path))
+            if accepted:
+                self.assertIn('"selection"', self._sent(), name)
+            else:
+                self.assertIn(encounter_text.NOT_TXT, self._sent(), name)
+            # A refused path is still used up: the page cannot drop it again.
+            self.assertFalse(self.api.drops.take(str(path)), name)
+
     def test_a_native_path_is_accepted_once(self):
-        self.api.drops += [(SAMPLE_PDF.name, str(SAMPLE_PDF))]
-        self.assertTrue(self.api.drops.take(str(SAMPLE_PDF)))
-        self.assertFalse(self.api.drops.take(str(SAMPLE_PDF)))
+        self.api.drops += [(SAMPLE.name, str(SAMPLE))]
+        self.assertTrue(self.api.drops.take(str(SAMPLE)))
+        self.assertFalse(self.api.drops.take(str(SAMPLE)))
 
     def test_drops_list_still_works_for_pywebview(self):
         drops = app.NativeDropPaths()
-        drops += [("v.pdf", "/x/v.pdf")]
+        drops += [("v.txt", "/x/v.txt")]
         self.assertIsInstance(drops, app.NativeDropPaths)
-        self.assertEqual(list(drops), [("v.pdf", "/x/v.pdf")])
-        drops.remove(("v.pdf", "/x/v.pdf"))
+        self.assertEqual(list(drops), [("v.txt", "/x/v.txt")])
+        drops.remove(("v.txt", "/x/v.txt"))
         self.assertEqual(list(drops), [])
 
     def test_loaded_window_listens_for_drops(self):

@@ -1,4 +1,4 @@
-"""Draft a psychiatric clinical note from a completed encounter PDF.
+"""Draft a psychiatric clinical note from a plain-text file of encounter notes.
 
 Intended for a psychiatric nurse practitioner. Model output is a draft
 for the clinician to review, edit, and sign.
@@ -14,11 +14,9 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from pypdf.errors import PyPdfError
-
 import engine
+from encounter_text import build_notes_prompt, read_notes, read_notes_file
 from note_templates import DEFAULT_TEMPLATE, TEMPLATES, get_template
-from pdf_form import build_form_prompt, read_form
 
 
 SYSTEM_PROMPT = (
@@ -33,11 +31,10 @@ SYSTEM_PROMPT = (
 
 @dataclass(frozen=True)
 class DraftNote:
-    """A drafted note, the template used, and any warning about the form."""
+    """A drafted note and the template used."""
 
     text: str
     template: str
-    warning: str = ""
 
 
 def generate_from_prompt(user_prompt: str) -> str:
@@ -45,23 +42,17 @@ def generate_from_prompt(user_prompt: str) -> str:
     return engine.generate(SYSTEM_PROMPT, user_prompt)
 
 
-def generate_note_from_pdf(
-    source: str | Path | bytes,
-    name: str | None = None,
-    template: str = DEFAULT_TEMPLATE,
-) -> DraftNote:
-    """Read a completed fillable PDF, from a path or its bytes, and draft a note.
+def generate_note_from_text(data: bytes, template: str = DEFAULT_TEMPLATE) -> DraftNote:
+    """Draft a note from a notes file's bytes.
 
     template is a note template id, such as "followup" or "initial". An
-    unknown id raises ValueError before the PDF is read.
-
-    The local model cannot accept a PDF upload, so completed form fields are
-    read on this machine and included in the prompt.
+    unknown id raises ValueError before the notes are read. Unreadable notes
+    raise ValueError with a message that holds none of the file's text.
     """
     selected = get_template(template)
-    reading = read_form(source, name, selected)
-    text = generate_from_prompt(build_form_prompt(reading.entries, selected))
-    return DraftNote(text=text, template=selected.id, warning=reading.warning)
+    notes = read_notes(data)
+    text = generate_from_prompt(build_notes_prompt(notes, selected))
+    return DraftNote(text=text, template=selected.id)
 
 
 def local_model_status() -> dict:
@@ -72,7 +63,7 @@ def local_model_status() -> dict:
 def _print_status() -> None:
     """Show which engine and model would be used, and whether they were found."""
     print("Clinical note generator")
-    print("Usage: python main.py path/to/encounter.pdf [--template %s]" % "|".join(sorted(TEMPLATES)))
+    print("Usage: python main.py path/to/notes.txt [--template %s]" % "|".join(sorted(TEMPLATES)))
     try:
         print(f"Engine: {engine.find_server()}")
         print(f"Model: {engine.find_model()}")
@@ -83,14 +74,14 @@ def _print_status() -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Draft a note from a fillable PDF, or show local model status."""
+    """Draft a note from a notes file, or show local model status."""
     parser = argparse.ArgumentParser(
-        description="Draft a psychiatric clinical note from a fillable encounter PDF."
+        description="Draft a psychiatric clinical note from a plain-text file of encounter notes."
     )
     parser.add_argument(
-        "pdf",
+        "notes",
         nargs="?",
-        help="Path to a completed fillable encounter PDF",
+        help="Path to a plain-text (.txt) file of encounter notes",
     )
     parser.add_argument(
         "-t",
@@ -105,31 +96,29 @@ def main(argv: list[str] | None = None) -> None:
         help="Write the draft note to this file",
     )
     args = parser.parse_args(argv)
-    if not args.pdf:
+    if not args.notes:
         _print_status()
         return
 
-    pdf_path = Path(args.pdf)
+    notes_path = Path(args.notes)
     try:
-        draft = generate_note_from_pdf(pdf_path, template=args.template)
-    except (FileNotFoundError, ValueError, RuntimeError) as exc:
+        data = read_notes_file(notes_path)
+        draft = generate_note_from_text(data, template=args.template)
+    except (ValueError, RuntimeError) as exc:
         print(exc, file=sys.stderr)
         raise SystemExit(1) from exc
-    except PyPdfError as exc:
-        print(
-            f"Could not read {pdf_path.name}. Use a completed fillable encounter form.",
-            file=sys.stderr,
-        )
-        raise SystemExit(1) from exc
 
-    if draft.warning:
-        print(f"Warning: {draft.warning}", file=sys.stderr)
-    note = draft.text
+    # Printed first, so a failed save below never loses the draft.
+    print(draft.text)
     if args.output:
         output_path = Path(args.output)
-        output_path.write_text(note + "\n", encoding="utf-8")
-        print(f"Wrote {output_path}")
-    print(note)
+        try:
+            output_path.write_text(draft.text + "\n", encoding="utf-8")
+        except OSError as exc:
+            # Not str(exc): an OSError's text names the file's full path.
+            print("Could not save the note to that file. The draft is printed above.", file=sys.stderr)
+            raise SystemExit(1) from exc
+        print(f"Wrote {output_path}", file=sys.stderr)
 
 
 if __name__ == "__main__":

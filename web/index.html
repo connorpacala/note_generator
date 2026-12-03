@@ -386,14 +386,6 @@
     .segment input:disabled { cursor: not-allowed; }
     .segment input:disabled + span { opacity: 0.55; }
 
-    .notice {
-      margin: 0.75rem 0 0;
-      padding: 0.8rem 0.9rem;
-      color: #6b4e1d;
-      background: #f8f0e0;
-      border-radius: 12px;
-    }
-
     .footnote {
       margin: 0.75rem 0 0;
       color: var(--muted);
@@ -436,7 +428,7 @@
   <main>
     <p class="eyebrow">On this computer</p>
     <h1>Clinical note generator</h1>
-    <p class="lede" id="lede">Upload a completed follow-up PDF. The draft SOAP note is written on this computer for you to review, edit, and sign.</p>
+    <p class="lede" id="lede">Upload your follow-up visit notes as a plain text (.txt) file. The draft SOAP note is written on this computer for you to review, edit, and sign.</p>
     <p id="status" class="status" role="status">
       <span class="dot" aria-hidden="true"></span>
       <span id="status-text">Checking the local model…</span>
@@ -463,7 +455,7 @@
       </p>
     </section>
 
-    <section class="panel" id="upload-panel" aria-label="Upload encounter PDF">
+    <section class="panel" id="upload-panel" aria-label="Upload encounter notes">
       <fieldset class="template-picker" id="template-picker">
         <legend>Note template</legend>
         <div class="segments">
@@ -484,7 +476,7 @@
           <path d="M27 8.5V18h9" fill="none" stroke="currentColor" stroke-width="2.2"/>
           <path d="M24 23v12M18.5 29.5 24 23.8l5.5 5.7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
-        <span class="drop-title" id="drop-title">Drop the follow-up PDF here</span>
+        <span class="drop-title" id="drop-title">Drop the follow-up notes (.txt) here</span>
         <span class="drop-hint" id="drop-hint">or click to choose a file</span>
       </button>
 
@@ -500,7 +492,7 @@
       <button class="generate" id="generate" type="button" disabled>Generate SOAP note</button>
       <p class="progress" id="progress" hidden>
         <span class="spinner" aria-hidden="true"></span>
-        <span id="progress-text">Reading the form and drafting the note on this computer. The first note after a restart can take about a minute.</span>
+        <span id="progress-text">Reading the notes and drafting the note on this computer. The first note after a restart can take about a minute.</span>
       </p>
     </section>
 
@@ -509,7 +501,6 @@
         <h2 id="result-title">Draft SOAP note</h2>
         <button class="copy" id="copy" type="button">Copy</button>
       </div>
-      <p class="notice" id="warning" role="alert" hidden></p>
       <div class="note" id="note"></div>
       <p class="footnote">Review and edit this draft before you sign it. This program does not sign the note.</p>
     </section>
@@ -533,22 +524,21 @@
     const lede = document.getElementById("lede");
     const progressText = document.getElementById("progress-text");
     const resultTitle = document.getElementById("result-title");
-    const warningBox = document.getElementById("warning");
     const templateInputs = Array.from(document.querySelectorAll('input[name="template"]'));
 
     // Page wording for each note template. The ids match note_templates.py.
     const TEMPLATE_COPY = {
       initial: {
-        lede: "Upload a completed intake PDF. The draft initial evaluation is written on this computer for you to review, edit, and sign.",
-        drop: "Drop the intake PDF here",
+        lede: "Upload your intake visit notes as a plain text (.txt) file. The draft initial evaluation is written on this computer for you to review, edit, and sign.",
+        drop: "Drop the intake notes (.txt) here",
         button: "Generate initial evaluation",
-        progress: "Reading the form and drafting the evaluation on this computer. The first note after a restart can take about a minute.",
+        progress: "Reading the notes and drafting the evaluation on this computer. The first note after a restart can take about a minute.",
       },
       followup: {
-        lede: "Upload a completed follow-up PDF. The draft SOAP note is written on this computer for you to review, edit, and sign.",
-        drop: "Drop the follow-up PDF here",
+        lede: "Upload your follow-up visit notes as a plain text (.txt) file. The draft SOAP note is written on this computer for you to review, edit, and sign.",
+        drop: "Drop the follow-up notes (.txt) here",
         button: "Generate SOAP note",
-        progress: "Reading the form and drafting the note on this computer. The first note after a restart can take about a minute.",
+        progress: "Reading the notes and drafting the note on this computer. The first note after a restart can take about a minute.",
       },
     };
 
@@ -621,11 +611,6 @@
       return TEMPLATE_COPY[selectedTemplate()] || TEMPLATE_COPY.followup;
     }
 
-    function showWarning(message) {
-      warningBox.hidden = !message;
-      warningBox.textContent = message || "";
-    }
-
     function formatSize(bytes) {
       if (bytes < 1024) return bytes + " B";
       if (bytes < 1024 * 1024) return Math.max(1, Math.round(bytes / 1024)) + " KB";
@@ -641,9 +626,9 @@
       const hasFile = Boolean(selected);
       fileRow.hidden = !hasFile;
       if (hasFile) {
-        fileName.textContent = selected.name || "encounter.pdf";
+        fileName.textContent = selected.name || "notes.txt";
         fileMeta.textContent = formatSize(selected.size || 0);
-        dropTitle.textContent = "Drop a different PDF to replace it";
+        dropTitle.textContent = "Drop a different notes file to replace it";
         dropHint.textContent = "or click to choose another file";
       } else {
         fileName.textContent = "";
@@ -694,14 +679,14 @@
 
     // Python calls this when a file is dropped on the window. Python refuses a
     // drop while a note is drafting, so its answer is always shown.
-    window.pdfChosen = (info) => {
+    window.notesChosen = (info) => {
       chosen(info);
     };
 
     dropzone.addEventListener("click", async () => {
       if (busy || !window.pywebview) return;
       try {
-        chosen(await window.pywebview.api.choose_pdf());
+        chosen(await window.pywebview.api.choose_notes());
       } catch (bridgeError) {
         showError("Could not open the file dialog.");
       }
@@ -709,7 +694,7 @@
 
     removeButton.addEventListener("click", () => {
       setFile(null);
-      if (window.pywebview) window.pywebview.api.clear_pdf();
+      if (window.pywebview) window.pywebview.api.clear_notes();
     });
 
     window.addEventListener("dragenter", (event) => {
@@ -731,7 +716,7 @@
       event.preventDefault();
       dragDepth = 0;
       dropzone.classList.remove("hot");
-      // The dropped file's path is read in Python, which then calls window.pdfChosen.
+      // The dropped file's path is read in Python, which then calls window.notesChosen.
     });
 
     generateButton.addEventListener("click", async () => {
@@ -739,7 +724,6 @@
       busy = true;
       showError("");
       result.hidden = true;
-      showWarning("");
       rawNote = "";
       note.replaceChildren();
       progress.hidden = false;
@@ -751,16 +735,15 @@
         // The selection number makes Python refuse if its file is not the one shown here.
         const data = (await window.pywebview.api.generate(selectedTemplate(), selected.selection)) || {};
         if (!data.note) {
-          showError(data.error || "Could not generate a note from that PDF.");
+          showError(data.error || "Could not generate a note from that file.");
           return;
         }
         resultTitle.textContent = data.note_title || "Draft note";
-        showWarning(data.warning);
         renderNote(data.note);
         result.hidden = false;
         result.scrollIntoView({ behavior: "smooth", block: "start" });
       } catch (bridgeError) {
-        showError("Could not generate a note from that PDF.");
+        showError("Could not generate a note from that file.");
       } finally {
         busy = false;
         progress.hidden = true;
