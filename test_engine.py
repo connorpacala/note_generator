@@ -96,7 +96,7 @@ class EngineTests(unittest.TestCase):
         started.start(timeout=20)
         with self.assertRaises(engine.EngineError) as raised:
             started.chat("system", "x" * (engine.CONTEXT_TOKENS * 4))
-        self.assertIn("too much text", str(raised.exception))
+        self.assertIn("The notes are too long", str(raised.exception))
         self.assertEqual(self._records("/v1/chat/completions"), [])
 
     def test_cut_off_note_is_an_error(self):

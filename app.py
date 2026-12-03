@@ -1,4 +1,4 @@
-"""Desktop window for drafting a clinical note from a completed encounter PDF.
+"""Desktop window for drafting a clinical note from a plain-text file of encounter notes.
 
 The page runs in a native window (pywebview) and calls Python directly through
 its bridge. There is no HTTP server: the page is loaded as an HTML string, so
@@ -20,46 +20,27 @@ import urllib.parse
 from pathlib import Path
 from typing import Callable, Optional
 
-from pypdf.errors import PyPdfError
-
 import engine
 import models
-from main import generate_note_from_pdf, local_model_status
+from encounter_text import NOT_OPENED, read_notes_file
+from main import generate_note_from_text, local_model_status
 from note_templates import TEMPLATES
 
 
 WINDOW_TITLE = "Clinical note generator"
 PAGE_PATH = engine.resource_dir() / "web" / "index.html"
-MAX_PDF_BYTES = 20 * 1024 * 1024
 # Template ids are short words. A longer value is refused without being echoed.
 MAX_TEMPLATE_CHARS = 64
 # A copied note is plain text. Anything far longer than a note is refused.
 MAX_COPY_CHARS = 200_000
-PDF_FILE_TYPES = ("PDF files (*.pdf)",)
+NOTES_FILE_TYPES = ("Text files (*.txt)",)
 MODEL_FILE_TYPES = ("Model files (*.gguf)",)
 MAX_MODEL_ID_CHARS = 64
-NOT_CURRENT_FILE = "The chosen PDF changed. Check the file name and generate again."
-
-
-def check_pdf(path: Path) -> int:
-    """Return the file's size if it is a PDF the app will read, or raise ValueError."""
-    try:
-        if not path.is_file():
-            raise ValueError("That file could not be found.")
-        size = path.stat().st_size
-        if size > MAX_PDF_BYTES:
-            raise ValueError("That PDF is larger than 20 MB.")
-        with path.open("rb") as handle:
-            start = handle.read(1024)
-    except OSError as exc:
-        raise ValueError("That file could not be opened.") from exc
-    if not start.lstrip().startswith(b"%PDF"):
-        raise ValueError("That file does not look like a PDF.")
-    return size
+NOT_CURRENT_FILE = "The chosen notes file changed. Check the file name and generate again."
 
 
 def _display_name(path: Path) -> str:
-    return path.name.strip()[:120] or "encounter.pdf"
+    return path.name.strip()[:120] or "notes.txt"
 
 
 class NativeDropPaths(list):
@@ -112,7 +93,7 @@ class Api:
         self._setup_progress: Optional[models.Progress] = None
         self._setup_thread: Optional[threading.Thread] = None
         self._setup_error = ""
-        self._pdf_path: Optional[Path] = None
+        self._notes_path: Optional[Path] = None
         self._selection = 0
         self._selections = itertools.count(1)
         self._state_lock = threading.Lock()
@@ -220,8 +201,8 @@ class Api:
         if thread is not None:
             thread.join(timeout)
 
-    def choose_pdf(self) -> dict:
-        """Open the system file dialog and keep the chosen PDF.
+    def choose_notes(self) -> dict:
+        """Open the system file dialog and keep the chosen notes file.
 
         Returns {"name", "size", "selection"}, {"error"}, or {} if cancelled.
         """
@@ -229,70 +210,64 @@ class Api:
         path = chooser()
         if not path:
             return {}
-        return self.keep_pdf(Path(path))
+        return self.keep_notes(Path(path))
 
-    def keep_pdf(self, path: Path) -> dict:
+    def keep_notes(self, path: Path) -> dict:
         """Check a chosen or dropped file and keep it. The page gets its name, not its path."""
         try:
-            size = check_pdf(path)
+            size = len(read_notes_file(path))
         except ValueError as exc:
             return {"error": str(exc)}
         with self._state_lock:
             if self._generate_lock.locked():
                 return {"error": "A note is being generated. Wait for it to finish."}
-            self._pdf_path = path
+            self._notes_path = path
             self._selection = next(self._selections)
             selection = self._selection
         return {"name": _display_name(path), "size": size, "selection": selection}
 
-    def clear_pdf(self) -> dict:
-        """Forget the chosen PDF."""
+    def clear_notes(self) -> dict:
+        """Forget the chosen notes file."""
         with self._state_lock:
-            self._pdf_path = None
+            self._notes_path = None
             self._selection = 0
         return {}
 
     def generate(self, template: str, selection: int) -> dict:
-        """Draft a note from the chosen PDF with the named template.
+        """Draft a note from the chosen notes file with the named template.
 
-        Returns {"note", "template", "note_title", "warning"} or {"error"}.
+        Returns {"note", "template", "note_title"} or {"error"}.
         """
         if not isinstance(template, str) or len(template) > MAX_TEMPLATE_CHARS or template not in TEMPLATES:
             return {"error": "Unknown note template. Choose one of: %s." % ", ".join(TEMPLATES)}
         with self._state_lock:
             if self._setup_running():
                 return {"error": "Wait for the model setup to finish."}
-            if self._pdf_path is None:
-                return {"error": "Choose a completed PDF first."}
+            if self._notes_path is None:
+                return {"error": "Choose a notes file first."}
             if type(selection) is not int or selection != self._selection:
                 return {"error": NOT_CURRENT_FILE}
             if not self._generate_lock.acquire(blocking=False):
                 return {"error": "A note is already being generated. Wait for it to finish."}
-            path = self._pdf_path
+            path = self._notes_path
         try:
-            # Check the file again: it may have changed since it was chosen.
-            check_pdf(path)
-            data = path.read_bytes()
-            if len(data) > MAX_PDF_BYTES:
-                raise ValueError("That PDF is larger than 20 MB.")
-            draft = generate_note_from_pdf(data, name=_display_name(path), template=template)
+            # Read and check the file again: it may have changed since it was chosen.
+            data = read_notes_file(path)
+            draft = generate_note_from_text(data, template=template)
         except (ValueError, RuntimeError) as exc:
             return {"error": str(exc)}
         except OSError:
             # Not str(exc): an OSError's text names the file's full path.
-            return {"error": "That file could not be opened."}
-        except PyPdfError:
-            return {"error": "Could not read that PDF. Use a completed fillable encounter form."}
+            return {"error": NOT_OPENED}
         except Exception as exc:
             print("Could not generate a note: %s" % type(exc).__name__, file=sys.stderr)
-            return {"error": "Could not generate a note from that PDF."}
+            return {"error": "Could not generate a note from that file."}
         finally:
             self._generate_lock.release()
         return {
             "note": draft.text,
             "template": draft.template,
             "note_title": TEMPLATES[draft.template].note_title,
-            "warning": draft.warning,
         }
 
     def copy(self, text: str) -> dict:
@@ -306,17 +281,17 @@ class Api:
         return {}
 
     def on_drop(self, event: dict) -> None:
-        """Keep a dropped PDF and tell the page its name, or why it was refused."""
-        path = dropped_pdf_path(event)
+        """Keep a dropped notes file and tell the page its name, or why it was refused."""
+        path = dropped_path(event)
         if path is None:
-            result = {"error": "Drop a PDF file from Finder, or click to choose one."}
+            result = {"error": "Drop a plain text (.txt) file from Finder, or click to choose one."}
         elif not self.drops.take(str(path)):
             result = {"error": "That file could not be read. Click to choose it instead."}
         else:
-            result = self.keep_pdf(path)
+            result = self.keep_notes(path)
         if self.window is not None:
             # run_js, not evaluate_js: nothing comes back, and the result is plain JSON.
-            self.window.run_js("window.pdfChosen && window.pdfChosen(%s)" % json.dumps(result))
+            self.window.run_js("window.notesChosen && window.notesChosen(%s)" % json.dumps(result))
 
 
 def bridge_functions(api: Api) -> list:
@@ -330,11 +305,11 @@ def bridge_functions(api: Api) -> list:
     def status():
         return api.status()
 
-    def choose_pdf():
-        return api.choose_pdf()
+    def choose_notes():
+        return api.choose_notes()
 
-    def clear_pdf():
-        return api.clear_pdf()
+    def clear_notes():
+        return api.clear_notes()
 
     def generate(template, selection):
         return api.generate(template, selection)
@@ -354,10 +329,10 @@ def bridge_functions(api: Api) -> list:
     def setup_cancel():
         return api.setup_cancel()
 
-    return [status, choose_pdf, clear_pdf, generate, copy, setup_status, setup_download, setup_import, setup_cancel]
+    return [status, choose_notes, clear_notes, generate, copy, setup_status, setup_download, setup_import, setup_cancel]
 
 
-def _open_dialog(window, file_types=PDF_FILE_TYPES) -> Optional[str]:
+def _open_dialog(window, file_types=NOTES_FILE_TYPES) -> Optional[str]:
     import webview
 
     if window is None:
@@ -383,7 +358,7 @@ def copy_to_clipboard(text: str) -> None:
         raise OSError("Copy is not supported on this system.")
 
 
-def dropped_pdf_path(event: dict) -> Optional[Path]:
+def dropped_path(event: dict) -> Optional[Path]:
     """Return the full path of the first dropped file, as pywebview reports it."""
     files = (event.get("dataTransfer") or {}).get("files") or []
     for item in files:
@@ -469,7 +444,7 @@ def main(argv: Optional[list] = None) -> None:
 
     import webview
 
-    # Load the model while the clinician picks a PDF. A failure shows in status().
+    # Load the model while the clinician picks a notes file. A failure shows in status().
     try:
         engine.default_engine().start_in_background()
     except engine.EngineError:

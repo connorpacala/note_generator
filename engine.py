@@ -42,9 +42,9 @@ CONTEXT_TOKENS = 8192
 NOTE_TOKENS = 2048
 TEMPERATURE = 0.2
 # Sampling for the pinned Ministral 3 models. No repeat penalty: a note repeats
-# the form's own words, and with Ollama's penalty (1.1) the 8B model wrote
+# the clinician's own words, and with Ollama's penalty (1.1) the 8B model wrote
 # "Objective: Not documented" over entered exam findings in 6 of 16 drafts of
-# the sample form, against 0 of 24 without it (2026-12-02).
+# the old sample PDF form, against 0 of 24 without it (2026-12-02).
 SAMPLING = {
     "top_k": 40,
     "top_p": 0.95,
@@ -62,12 +62,12 @@ _SETTING_PREFIXES = ("LLAMA_", "GGML_", "HF_", "HUGGINGFACE_")
 _PROXY_NAMES = {"http_proxy", "https_proxy", "all_proxy", "no_proxy"}
 
 TOO_LONG_MESSAGE = (
-    "The form has too much text for the local model to read in one pass. "
-    "Shorten the longest narrative fields and try again."
+    "The notes are too long for the local model to read in one pass. "
+    "Shorten them and try again."
 )
 CUT_OFF_MESSAGE = (
     "The local model stopped before the note was finished, because the note "
-    "reached the app's length limit. Try again, or shorten the longest narrative fields."
+    "reached the app's length limit. Try again."
 )
 
 

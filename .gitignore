@@ -12,8 +12,10 @@ __pycache__/
 !requirements.txt
 !requirements-build.txt
 !licenses/Apache-2.0.txt
-!samples/*.pdf
-!samples/*.txt
+!samples/sample-followup-notes.txt
+!samples/sample-initial-notes.txt
+!samples/sample-long-notes.txt
+!samples/sample-followup-prompt.txt
 
 # The llama.cpp engine and model files are downloaded, not committed.
 vendor/
