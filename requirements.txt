@@ -1,3 +1,18 @@
 pypdf==6.19.0
-# Inference runs in Ollama on this machine. No cloud model client is installed.
-# Install Ollama from https://ollama.com/download, then: ollama pull llama3.1:8b
+# Certificate authorities for the model download; the built app has no other CA store.
+certifi==2026.11.20
+# Inference runs in llama.cpp's llama-server on this machine (see README, step 1).
+# No cloud model client is installed.
+
+# The desktop window (app.py). Pinned with the packages pywebview pulls in on macOS.
+# The Windows packages (pythonnet and its dependencies) are pinned in the Windows build phase.
+pywebview==6.2.1
+bottle==0.13.5
+proxy_tools==0.1.0
+typing_extensions==4.16.0
+pyobjc-core==11.1; sys_platform == "darwin"
+pyobjc-framework-Cocoa==11.1; sys_platform == "darwin"
+pyobjc-framework-Quartz==11.1; sys_platform == "darwin"
+pyobjc-framework-Security==11.1; sys_platform == "darwin"
+pyobjc-framework-UniformTypeIdentifiers==11.1; sys_platform == "darwin"
+pyobjc-framework-WebKit==11.1; sys_platform == "darwin"
