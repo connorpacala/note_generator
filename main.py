@@ -13,9 +13,19 @@ import argparse
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Optional
 
 import engine
-from encounter_text import build_notes_prompt, read_notes, read_notes_file
+from encounter_text import (
+    build_notes_prompt,
+    clean_custom_prompt,
+    read_layout,
+    read_instructions_file,
+    read_layout_file,
+    read_notes,
+    read_notes_file,
+    strip_layout_lines,
+)
 from note_templates import DEFAULT_TEMPLATE, TEMPLATES, get_template
 
 
@@ -35,6 +45,7 @@ class DraftNote:
 
     text: str
     template: str
+    custom: bool = False
 
 
 def generate_from_prompt(user_prompt: str) -> str:
@@ -42,17 +53,32 @@ def generate_from_prompt(user_prompt: str) -> str:
     return engine.generate(SYSTEM_PROMPT, user_prompt)
 
 
-def generate_note_from_text(data: bytes, template: str = DEFAULT_TEMPLATE) -> DraftNote:
+def generate_note_from_text(
+    data: bytes,
+    template: str = DEFAULT_TEMPLATE,
+    custom_prompt: Optional[str] = None,
+    layout: Optional[bytes] = None,
+) -> DraftNote:
     """Draft a note from a notes file's bytes.
 
     template is a note template id, such as "followup" or "initial". An
     unknown id raises ValueError before the notes are read. Unreadable notes
     raise ValueError with a message that holds none of the file's text.
+
+    custom_prompt is the clinician's own instructions and layout an output
+    template file's bytes. Either one replaces the template's task and
+    headings; the safeguards stay. DraftNote.custom says whether either was used.
     """
     selected = get_template(template)
+    custom_text = clean_custom_prompt(custom_prompt)
+    layout_text = read_layout(layout) if layout is not None else None
     notes = read_notes(data)
-    text = generate_from_prompt(build_notes_prompt(notes, selected))
-    return DraftNote(text=text, template=selected.id)
+    prompt = build_notes_prompt(notes, selected, custom_text=custom_text, layout=layout_text)
+    text = generate_from_prompt(prompt)
+    if layout_text:
+        # The model sometimes repeats the layout's delimiter lines around the note.
+        text = strip_layout_lines(text)
+    return DraftNote(text=text, template=selected.id, custom=bool(custom_text or layout_text))
 
 
 def local_model_status() -> dict:
@@ -95,6 +121,14 @@ def main(argv: list[str] | None = None) -> None:
         "--output",
         help="Write the draft note to this file",
     )
+    parser.add_argument(
+        "--instructions-file",
+        help="A .txt file of your own instructions; replaces the template's task and headings",
+    )
+    parser.add_argument(
+        "--output-template",
+        help="A .txt layout (headings only) for the note to follow",
+    )
     args = parser.parse_args(argv)
     if not args.notes:
         _print_status()
@@ -103,7 +137,11 @@ def main(argv: list[str] | None = None) -> None:
     notes_path = Path(args.notes)
     try:
         data = read_notes_file(notes_path)
-        draft = generate_note_from_text(data, template=args.template)
+        custom_prompt = read_instructions_file(Path(args.instructions_file)) if args.instructions_file else None
+        layout = read_layout_file(Path(args.output_template)) if args.output_template else None
+        draft = generate_note_from_text(
+            data, template=args.template, custom_prompt=custom_prompt, layout=layout
+        )
     except (ValueError, RuntimeError) as exc:
         print(exc, file=sys.stderr)
         raise SystemExit(1) from exc

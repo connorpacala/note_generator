@@ -232,6 +232,17 @@ The initial evaluation's sections without anything in the notes are marked "Not 
 
 The app does not check that the template matches the visit. Choosing **Initial evaluation** for follow-up notes gives no warning.
 
+### Your own instructions and output template
+
+In the window, open **Customize this note (optional)**:
+
+- **Your instructions** (up to 1,500 characters) replace the template's task and headings, for example "Write a brief progress note with Summary and Plan sections."
+- **Output template (.txt)**, up to 4 KB, is a blank layout of your clinic's headings. The note follows its headings and order. Use headings only, not a completed note: the model is told that anything in the layout is an example, but a filled-in note could still put another patient's details into this one.
+
+Either one replaces the template's task and headings. The safety rules stay: use only the notes, invent nothing, copy doses exactly, no diagnoses or risk level the notes don't state, no signature. Neither is saved when the app closes.
+
+From the terminal: `--instructions-file instructions.txt` and `--output-template layout.txt`.
+
 ## What the draft contains
 
 A follow-up note is a SOAP draft: Subjective, Objective, Assessment, and Plan. An initial evaluation uses fixed section headings. For an initial evaluation, the model is also told to list only diagnoses the clinician wrote, not to state an overall risk level unless the notes state one, and not to state demographics the notes do not state. For both templates, the model is instructed to:
@@ -270,7 +281,7 @@ Text in the notes that the model would read as its own control markers, such as 
 | Unknown note template | Use `--template followup` or `--template initial`. |
 | stopped before the note was finished | The note reached the app's length limit of 2,048 tokens, about 1,500 words. Run it again. If it repeats, remove text from the notes that does not belong in the note. |
 | The local engine stopped while drafting the note | The engine exited. The text after "It reported" is its own message. If it mentions memory, close other apps or use the smaller model. |
-| The notes are too long | The notes would not fit in the model's context window, so the start of the prompt would be dropped. Shorten them. |
+| The notes are too long | The notes, output template and instructions together would not fit in the model's context window, so the start of the prompt would be dropped. Shorten one of them. |
 | could not draft the note. The engine reported: ... | The engine failed while writing the note. The text after "The engine reported" is its own error. If it mentions memory, use the smaller model. |
 
 ## Run the tests

@@ -63,7 +63,7 @@ _PROXY_NAMES = {"http_proxy", "https_proxy", "all_proxy", "no_proxy"}
 
 TOO_LONG_MESSAGE = (
     "The notes are too long for the local model to read in one pass. "
-    "Shorten them and try again."
+    "Shorten them, or the output template or your instructions, and try again."
 )
 CUT_OFF_MESSAGE = (
     "The local model stopped before the note was finished, because the note "

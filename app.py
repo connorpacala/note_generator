@@ -22,9 +22,16 @@ from typing import Callable, Optional
 
 import engine
 import models
-from encounter_text import NOT_OPENED, read_notes_file
+from encounter_text import (
+    MAX_CUSTOM_PROMPT_CHARS,
+    NOT_OPENED,
+    PROMPT_NOT_TEXT,
+    PROMPT_TOO_LONG,
+    read_layout_file,
+    read_notes_file,
+)
 from main import generate_note_from_text, local_model_status
-from note_templates import TEMPLATES
+from note_templates import NEUTRAL_TITLE, TEMPLATES
 
 
 WINDOW_TITLE = "Clinical note generator"
@@ -37,6 +44,7 @@ NOTES_FILE_TYPES = ("Text files (*.txt)",)
 MODEL_FILE_TYPES = ("Model files (*.gguf)",)
 MAX_MODEL_ID_CHARS = 64
 NOT_CURRENT_FILE = "The chosen notes file changed. Check the file name and generate again."
+NOT_CURRENT_LAYOUT = "The chosen output template changed. Check it and generate again."
 
 
 def _display_name(path: Path) -> str:
@@ -86,9 +94,15 @@ class Api:
         self,
         choose_file: Optional[Callable[[], Optional[str]]] = None,
         choose_model_file: Optional[Callable[[], Optional[str]]] = None,
+        choose_layout_file: Optional[Callable[[], Optional[str]]] = None,
     ) -> None:
         self._choose_file = choose_file
         self._choose_model_file = choose_model_file
+        self._choose_layout_file = choose_layout_file
+        # The output template (layout) file, kept like the notes file. 0 means none.
+        self._layout_path: Optional[Path] = None
+        self._layout_selection = 0
+        self._layout_selections = itertools.count(1)
         self._setup_lock = threading.Lock()
         self._setup_progress: Optional[models.Progress] = None
         self._setup_thread: Optional[threading.Thread] = None
@@ -233,13 +247,53 @@ class Api:
             self._selection = 0
         return {}
 
-    def generate(self, template: str, selection: int) -> dict:
+    def choose_output_template(self) -> dict:
+        """Open the system file dialog and keep the chosen output template (layout) file.
+
+        Returns {"name", "size", "selection"}, {"error"}, or {} if cancelled.
+        """
+        chooser = self._choose_layout_file or (lambda: _open_dialog(self.window))
+        path = chooser()
+        if not path:
+            return {}
+        return self.keep_layout(Path(path))
+
+    def keep_layout(self, path: Path) -> dict:
+        """Check a chosen output template and keep it. The page gets its name, not its path."""
+        try:
+            size = len(read_layout_file(path))
+        except ValueError as exc:
+            return {"error": str(exc)}
+        with self._state_lock:
+            if self._generate_lock.locked():
+                return {"error": "A note is being generated. Wait for it to finish."}
+            self._layout_path = path
+            self._layout_selection = next(self._layout_selections)
+            selection = self._layout_selection
+        return {"name": _display_name(path), "size": size, "selection": selection}
+
+    def clear_output_template(self) -> dict:
+        """Forget the chosen output template."""
+        with self._state_lock:
+            if self._generate_lock.locked():
+                return {"error": "A note is being generated. Wait for it to finish."}
+            self._layout_path = None
+            self._layout_selection = 0
+        return {}
+
+    def generate(self, template: str, selection: int, custom_prompt: str = "", layout_selection: int = 0) -> dict:
         """Draft a note from the chosen notes file with the named template.
 
+        custom_prompt is the clinician's own instructions ("" for none) and
+        layout_selection the page's output template selection (0 for none).
         Returns {"note", "template", "note_title"} or {"error"}.
         """
         if not isinstance(template, str) or len(template) > MAX_TEMPLATE_CHARS or template not in TEMPLATES:
             return {"error": "Unknown note template. Choose one of: %s." % ", ".join(TEMPLATES)}
+        if not isinstance(custom_prompt, str):
+            return {"error": PROMPT_NOT_TEXT}
+        if len(custom_prompt) > MAX_CUSTOM_PROMPT_CHARS:
+            return {"error": PROMPT_TOO_LONG}
         with self._state_lock:
             if self._setup_running():
                 return {"error": "Wait for the model setup to finish."}
@@ -247,13 +301,21 @@ class Api:
                 return {"error": "Choose a notes file first."}
             if type(selection) is not int or selection != self._selection:
                 return {"error": NOT_CURRENT_FILE}
+            if type(layout_selection) is not int or layout_selection != self._layout_selection:
+                return {"error": NOT_CURRENT_LAYOUT}
             if not self._generate_lock.acquire(blocking=False):
                 return {"error": "A note is already being generated. Wait for it to finish."}
             path = self._notes_path
+            layout_path = self._layout_path
         try:
-            # Read and check the file again: it may have changed since it was chosen.
+            # Read and check the files again: they may have changed since they were chosen.
             data = read_notes_file(path)
-            draft = generate_note_from_text(data, template=template)
+            extras = {}
+            if custom_prompt.strip():
+                extras["custom_prompt"] = custom_prompt
+            if layout_path is not None:
+                extras["layout"] = read_layout_file(layout_path)
+            draft = generate_note_from_text(data, template=template, **extras)
         except (ValueError, RuntimeError) as exc:
             return {"error": str(exc)}
         except OSError:
@@ -267,7 +329,7 @@ class Api:
         return {
             "note": draft.text,
             "template": draft.template,
-            "note_title": TEMPLATES[draft.template].note_title,
+            "note_title": NEUTRAL_TITLE if draft.custom else TEMPLATES[draft.template].note_title,
         }
 
     def copy(self, text: str) -> dict:
@@ -311,8 +373,14 @@ def bridge_functions(api: Api) -> list:
     def clear_notes():
         return api.clear_notes()
 
-    def generate(template, selection):
-        return api.generate(template, selection)
+    def generate(template, selection, custom_prompt, layout_selection):
+        return api.generate(template, selection, custom_prompt, layout_selection)
+
+    def choose_output_template():
+        return api.choose_output_template()
+
+    def clear_output_template():
+        return api.clear_output_template()
 
     def copy(text):
         return api.copy(text)
@@ -329,7 +397,19 @@ def bridge_functions(api: Api) -> list:
     def setup_cancel():
         return api.setup_cancel()
 
-    return [status, choose_notes, clear_notes, generate, copy, setup_status, setup_download, setup_import, setup_cancel]
+    return [
+        status,
+        choose_notes,
+        clear_notes,
+        generate,
+        choose_output_template,
+        clear_output_template,
+        copy,
+        setup_status,
+        setup_download,
+        setup_import,
+        setup_cancel,
+    ]
 
 
 def _open_dialog(window, file_types=NOTES_FILE_TYPES) -> Optional[str]:

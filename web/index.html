@@ -421,6 +421,74 @@
 
     .setup-progress-row p { margin: 0; }
 
+    .customize {
+      margin: 0 0 0.9rem;
+      padding: 0.7rem 0.9rem;
+      background: #f7f4ee;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+    }
+
+    .customize summary {
+      color: var(--teal);
+      font-weight: 650;
+      cursor: pointer;
+    }
+
+    .customize summary:focus-visible {
+      outline: 2px solid var(--teal);
+      outline-offset: 3px;
+    }
+
+    .customize-body { margin-top: 0.7rem; }
+
+    .field-label {
+      display: block;
+      margin-bottom: 0.3rem;
+      color: var(--muted);
+      font-size: 0.9rem;
+      font-weight: 650;
+    }
+
+    .custom-prompt {
+      display: block;
+      width: 100%;
+      min-height: 6.5rem;
+      padding: 0.65rem 0.75rem;
+      color: var(--ink);
+      background: #fff;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      font: inherit;
+      resize: vertical;
+    }
+
+    .custom-prompt:focus-visible {
+      outline: 2px solid var(--teal);
+      outline-offset: 2px;
+    }
+
+    .custom-prompt:disabled { opacity: 0.6; }
+
+    .field-hint {
+      display: flex;
+      justify-content: space-between;
+      gap: 1rem;
+      margin: 0.3rem 0 0;
+      color: var(--muted);
+      font-size: 0.85rem;
+    }
+
+    .layout-field { margin-top: 0.9rem; }
+
+    .layout-field .file-row { margin-top: 0.3rem; }
+
+    .layout-actions {
+      display: flex;
+      gap: 0.6rem;
+      flex: none;
+    }
+
     [hidden] { display: none !important; }
   </style>
 </head>
@@ -469,6 +537,34 @@
           </label>
         </div>
       </fieldset>
+
+      <details class="customize" id="customize">
+        <summary>Customize this note (optional)</summary>
+        <div class="customize-body">
+          <label class="field-label" for="custom-prompt">Your instructions</label>
+          <textarea class="custom-prompt" id="custom-prompt" maxlength="1500" rows="5" spellcheck="false" autocomplete="off" placeholder="For example: Write a brief progress note with Summary and Plan sections."></textarea>
+          <p class="field-hint">
+            <span>Replaces the template's task and headings. The safety rules always apply.</span>
+            <span id="custom-count">0 / 1500</span>
+          </p>
+
+          <div class="layout-field">
+            <span class="field-label">Output template (.txt)</span>
+            <div class="file-row">
+              <div class="file-copy">
+                <p class="file-name" id="layout-name">No output template</p>
+                <p class="file-meta" id="layout-meta">The note follows the headings and order of this file.</p>
+              </div>
+              <div class="layout-actions">
+                <button class="text-button" id="layout-choose" type="button">Choose file</button>
+                <button class="text-button" id="layout-remove" type="button" hidden>Remove</button>
+              </div>
+            </div>
+            <p class="field-hint"><span>Use a blank layout: headings only, not a completed note.</span></p>
+            <p class="error" id="layout-error" hidden></p>
+          </div>
+        </div>
+      </details>
 
       <button class="dropzone" id="dropzone" type="button">
         <svg class="icon" viewBox="0 0 48 48" aria-hidden="true">
@@ -540,7 +636,24 @@
         button: "Generate SOAP note",
         progress: "Reading the notes and drafting the note on this computer. The first note after a restart can take about a minute.",
       },
+      // Your instructions or an output template replace the template's task and headings.
+      custom: {
+        lede: "Upload your visit notes as a plain text (.txt) file. The draft note follows your instructions and output template, and is written on this computer for you to review, edit, and sign.",
+        drop: "Drop the visit notes (.txt) here",
+        button: "Generate note",
+        progress: "Reading the notes and drafting the note on this computer. The first note after a restart can take about a minute.",
+      },
     };
+
+    const customize = document.getElementById("customize");
+    const customPrompt = document.getElementById("custom-prompt");
+    const customCount = document.getElementById("custom-count");
+    const layoutName = document.getElementById("layout-name");
+    const layoutMeta = document.getElementById("layout-meta");
+    const layoutChoose = document.getElementById("layout-choose");
+    const layoutRemove = document.getElementById("layout-remove");
+    const layoutError = document.getElementById("layout-error");
+    let outputLayout = null;
 
     let selected = null;
     let busy = false;
@@ -607,8 +720,37 @@
       return checked ? checked.value : "followup";
     }
 
+    // Matches Python's cleaning: zero-width and control characters don't count as instructions.
+    function hasInstructions() {
+      return /\S/.test(customPrompt.value.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200d\u2060\ufeff]/g, ""));
+    }
+
+    function isCustom() {
+      return hasInstructions() || Boolean(outputLayout);
+    }
+
     function templateCopy() {
+      if (isCustom()) return TEMPLATE_COPY.custom;
       return TEMPLATE_COPY[selectedTemplate()] || TEMPLATE_COPY.followup;
+    }
+
+    function renderLayout() {
+      if (outputLayout) {
+        layoutName.textContent = outputLayout.name || "layout.txt";
+        layoutMeta.textContent = formatSize(outputLayout.size || 0);
+        layoutChoose.textContent = "Change";
+      } else {
+        layoutName.textContent = "No output template";
+        layoutMeta.textContent = "The note follows the headings and order of this file.";
+        layoutChoose.textContent = "Choose file";
+      }
+      layoutRemove.hidden = !outputLayout;
+      if (isCustom()) customize.open = true;
+    }
+
+    function showLayoutError(message) {
+      layoutError.hidden = !message;
+      layoutError.textContent = message || "";
     }
 
     function formatSize(bytes) {
@@ -642,6 +784,9 @@
       templateInputs.forEach((input) => {
         input.disabled = busy;
       });
+      customPrompt.disabled = busy;
+      layoutChoose.disabled = busy;
+      layoutRemove.disabled = busy;
     }
 
     function renderTemplate() {
@@ -654,6 +799,46 @@
 
     templateInputs.forEach((input) => {
       input.addEventListener("change", renderTemplate);
+    });
+
+    customPrompt.addEventListener("input", () => {
+      customCount.textContent = customPrompt.value.length + " / 1500";
+      renderTemplate();
+    });
+
+    layoutChoose.addEventListener("click", async () => {
+      if (busy || !window.pywebview) return;
+      try {
+        const info = (await window.pywebview.api.choose_output_template()) || {};
+        if (info.error) {
+          showLayoutError(info.error);
+          return;
+        }
+        if (!info.name) return;
+        showLayoutError("");
+        outputLayout = info;
+      } catch (bridgeError) {
+        showLayoutError("Could not open the file dialog.");
+      }
+      renderLayout();
+      renderTemplate();
+    });
+
+    layoutRemove.addEventListener("click", async () => {
+      if (busy || !window.pywebview) return;
+      try {
+        const answer = (await window.pywebview.api.clear_output_template()) || {};
+        if (answer.error) {
+          showLayoutError(answer.error);
+          return;
+        }
+        showLayoutError("");
+        outputLayout = null;
+      } catch (bridgeError) {
+        showLayoutError("Could not remove the output template.");
+      }
+      renderLayout();
+      renderTemplate();
     });
 
     // Python checks the file and keeps its path. The page only gets its name and size.
@@ -733,7 +918,13 @@
 
       try {
         // The selection number makes Python refuse if its file is not the one shown here.
-        const data = (await window.pywebview.api.generate(selectedTemplate(), selected.selection)) || {};
+        // The layout's selection number works the same way: 0 means no output template.
+        const data = (await window.pywebview.api.generate(
+          selectedTemplate(),
+          selected.selection,
+          customPrompt.value,
+          outputLayout ? outputLayout.selection : 0,
+        )) || {};
         if (!data.note) {
           showError(data.error || "Could not generate a note from that file.");
           return;
