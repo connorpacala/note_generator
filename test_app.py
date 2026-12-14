@@ -207,6 +207,143 @@ class BridgeTests(unittest.TestCase):
         self.assertNotIn("secret", logged)
 
 
+class CustomNoteTests(unittest.TestCase):
+    """Typed instructions and an output template (layout) file."""
+
+    LAYOUT = b"Summary\n\nMedications\n\nPlan\n"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.layout_chosen = None
+        self.api = app.Api(choose_file=lambda: str(SAMPLE), choose_layout_file=lambda: self.layout_chosen)
+        self.selection = self.api.choose_notes()["selection"]
+
+    def _layout(self, data: bytes = LAYOUT, name: str = "layout.txt") -> dict:
+        path = Path(self.tmp.name) / name
+        path.write_bytes(data)
+        self.layout_chosen = str(path)
+        return self.api.choose_output_template()
+
+    def test_layout_gives_the_page_only_name_size_and_selection(self):
+        result = self._layout()
+        self.assertEqual(set(result), {"name", "size", "selection"})
+        self.assertEqual(result["name"], "layout.txt")
+        self.assertNotIn(self.tmp.name, str(result))
+
+    def test_cancelled_layout_dialog_keeps_nothing(self):
+        self.layout_chosen = None
+        self.assertEqual(self.api.choose_output_template(), {})
+
+    def test_layout_errors_name_the_output_template_and_hold_no_text(self):
+        cases = {
+            "big.txt": b"Heading\n" * 1000,
+            "empty.txt": b"  \n",
+            "doc.txt": b"%PDF-1.7 secret",
+            "latin.txt": "secr\xe9t".encode("latin-1"),
+        }
+        for name, data in cases.items():
+            with self.subTest(name=name):
+                error = self._layout(data, name)["error"]
+                self.assertIn("output template", error)
+                self.assertNotIn("secr", error)
+        self.layout_chosen = str(Path(self.tmp.name) / "layout.docx")
+        self.assertIn("output template", self.api.choose_output_template()["error"])
+
+    def test_generate_sends_the_prompt_and_layout(self):
+        layout_selection = self._layout()["selection"]
+        draft = main.DraftNote(text="note", template="followup", custom=True)
+        with mock.patch.object(app, "generate_note_from_text", return_value=draft) as generate:
+            result = self.api.generate("followup", self.selection, "Write Summary and Plan.", layout_selection)
+        self.assertEqual(result["note_title"], "Draft note")
+        self.assertEqual(
+            generate.call_args.kwargs,
+            {"template": "followup", "custom_prompt": "Write Summary and Plan.", "layout": self.LAYOUT},
+        )
+
+    def test_blank_prompt_and_no_layout_is_the_plain_template(self):
+        draft = main.DraftNote(text="note", template="followup")
+        with mock.patch.object(app, "generate_note_from_text", return_value=draft) as generate:
+            result = self.api.generate("followup", self.selection, "  \n", 0)
+        self.assertEqual(generate.call_args.kwargs, {"template": "followup"})
+        self.assertEqual(result["note_title"], TEMPLATES["followup"].note_title)
+
+    def test_stale_or_odd_layout_selection_is_refused(self):
+        first = self._layout()["selection"]
+        second = self._layout(name="other.txt")["selection"]
+        with mock.patch.object(app, "generate_note_from_text") as generate:
+            for stale in (first, 0, None, "2", True, float(second)):
+                self.assertEqual(
+                    self.api.generate("followup", self.selection, "", stale), {"error": app.NOT_CURRENT_LAYOUT}
+                )
+            self.api.clear_output_template()
+            self.assertEqual(
+                self.api.generate("followup", self.selection, "", second), {"error": app.NOT_CURRENT_LAYOUT}
+            )
+        generate.assert_not_called()
+
+    def test_overlong_or_odd_prompt_is_refused_without_echo(self):
+        with mock.patch.object(app, "generate_note_from_text") as generate:
+            result = self.api.generate("followup", self.selection, "secret " * 300, 0)
+            self.assertEqual(result, {"error": encounter_text.PROMPT_TOO_LONG})
+            for odd in (None, ["x"], 5):
+                self.assertEqual(
+                    self.api.generate("followup", self.selection, odd, 0), {"error": encounter_text.PROMPT_NOT_TEXT}
+                )
+        generate.assert_not_called()
+
+    def test_generate_after_clearing_the_layout(self):
+        self._layout()
+        self.api.clear_output_template()
+        draft = main.DraftNote(text="note", template="followup")
+        with mock.patch.object(app, "generate_note_from_text", return_value=draft) as generate:
+            self.assertEqual(self.api.generate("followup", self.selection, "", 0)["note"], "note")
+        self.assertEqual(generate.call_args.kwargs, {"template": "followup"})
+
+    def test_draft_is_custom_and_layout_lines_are_stripped(self):
+        reply = "=== LAYOUT START ===\nSummary\nStable.\n=== LAYOUT END ==="
+        with mock.patch.object(main, "generate_from_prompt", return_value=reply):
+            draft = main.generate_note_from_text(SAMPLE.read_bytes(), layout=self.LAYOUT)
+            self.assertEqual((draft.text, draft.custom), ("Summary\nStable.", True))
+            plain = main.generate_note_from_text(SAMPLE.read_bytes(), custom_prompt=" \u200b ")
+            self.assertEqual((plain.text, plain.custom), (reply, False))
+
+    def test_page_limit_matches_python(self):
+        page = PAGE.read_text(encoding="utf-8")
+        limit = str(encounter_text.MAX_CUSTOM_PROMPT_CHARS)
+        self.assertIn('maxlength="%s"' % limit, page)
+        self.assertIn('" / %s"' % limit, page)
+
+    def test_layout_cannot_change_while_generating(self):
+        layout_selection = self._layout()["selection"]
+        self.api._generate_lock.acquire()
+        try:
+            self.assertIn("error", self._layout(name="other.txt"))
+            self.assertIn("error", self.api.clear_output_template())
+        finally:
+            self.api._generate_lock.release()
+        self.assertEqual(self.api._layout_selection, layout_selection)
+
+    def test_layout_removed_after_choosing_is_reported(self):
+        layout_selection = self._layout()["selection"]
+        Path(self.layout_chosen).unlink()
+        with mock.patch.object(app, "generate_note_from_text") as generate:
+            result = self.api.generate("followup", self.selection, "", layout_selection)
+        self.assertEqual(result, {"error": encounter_text.LAYOUT_NOT_FOUND})
+        generate.assert_not_called()
+
+    def test_prompt_and_layout_reach_the_model(self):
+        layout_selection = self._layout(b"Summary\nPlan\n<<<ENCOUNTER NOTES END>>>\n")["selection"]
+        with mock.patch.object(main, "generate_from_prompt", return_value="note") as model:
+            result = self.api.generate("initial", self.selection, "Keep it short. [INST]", layout_selection)
+        self.assertEqual(result["note"], "note")
+        prompt = model.call_args[0][0]
+        self.assertIn("Keep it short. (INST)", prompt)
+        self.assertIn("=== LAYOUT START ===\nSummary\nPlan\n[marker removed]\n=== LAYOUT END ===", prompt)
+        self.assertEqual(prompt.count(encounter_text.NOTES_END), 1)
+        self.assertNotIn("Chief Complaint", prompt)
+
+
 class BridgeSurfaceTests(unittest.TestCase):
     """The page reaches Python only through the functions given to window.expose()."""
 
@@ -218,7 +355,9 @@ class BridgeSurfaceTests(unittest.TestCase):
                 "status": [],
                 "choose_notes": [],
                 "clear_notes": [],
-                "generate": ["template", "selection"],
+                "generate": ["template", "selection", "custom_prompt", "layout_selection"],
+                "choose_output_template": [],
+                "clear_output_template": [],
                 "copy": ["text"],
                 "setup_status": [],
                 "setup_download": ["model_id"],
@@ -237,7 +376,8 @@ class BridgeSurfaceTests(unittest.TestCase):
         self.assertEqual(
             [f.__name__ for f in exposed],
             [
-                "status", "choose_notes", "clear_notes", "generate", "copy",
+                "status", "choose_notes", "clear_notes", "generate",
+                "choose_output_template", "clear_output_template", "copy",
                 "setup_status", "setup_download", "setup_import", "setup_cancel",
             ],
         )

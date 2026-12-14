@@ -146,6 +146,24 @@ class CommandLineTests(unittest.TestCase):
             code, out, err = self._run(path)
             self.assertEqual((code, out, err), (1, "", message + "\n"), path.name)
 
+    def test_instructions_file_and_output_template(self):
+        instructions = self.dir / "instructions.txt"
+        instructions.write_text("Write Summary and Plan only.", encoding="utf-8")
+        layout = self.dir / "layout.txt"
+        layout.write_text("Summary\nPlan\n", encoding="utf-8")
+        with mock.patch.object(main, "generate_from_prompt", return_value="the note") as model, \
+                contextlib.redirect_stdout(io.StringIO()):
+            main.main([str(SAMPLE_NOTES), "--instructions-file", str(instructions), "--output-template", str(layout)])
+        prompt = model.call_args[0][0]
+        self.assertIn("Write Summary and Plan only.", prompt)
+        self.assertIn("=== LAYOUT START ===\nSummary\nPlan\n=== LAYOUT END ===", prompt)
+
+    def test_bad_output_template_is_refused_without_its_path(self):
+        layout = self.dir / "layout.txt"
+        layout.write_bytes(b"")
+        code, out, err = self._run(SAMPLE_NOTES, "--output-template", layout)
+        self.assertEqual((code, out, err), (1, "", encounter_text.LAYOUT_EMPTY + "\n"))
+
     def test_output_file_is_written(self):
         target = self.dir / "note.txt"
         code, out, err = self._run(SAMPLE_NOTES, "-o", target)
