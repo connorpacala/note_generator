@@ -127,7 +127,7 @@ def main(argv: list[str] | None = None) -> None:
     )
     parser.add_argument(
         "--output-template",
-        help="A .txt layout (headings only) for the note to follow",
+        help="A .txt layout or example note for the note's headings and writing style",
     )
     args = parser.parse_args(argv)
     if not args.notes:

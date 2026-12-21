@@ -553,14 +553,14 @@
             <div class="file-row">
               <div class="file-copy">
                 <p class="file-name" id="layout-name">No output template</p>
-                <p class="file-meta" id="layout-meta">The note follows the headings and order of this file.</p>
+                <p class="file-meta" id="layout-meta">The note follows this file's headings, order, and writing style.</p>
               </div>
               <div class="layout-actions">
                 <button class="text-button" id="layout-choose" type="button">Choose file</button>
                 <button class="text-button" id="layout-remove" type="button" hidden>Remove</button>
               </div>
             </div>
-            <p class="field-hint"><span>Use a blank layout: headings only, not a completed note.</span></p>
+            <p class="field-hint"><span>A blank layout or an example note. Remove patient details from an example first.</span></p>
             <p class="error" id="layout-error" hidden></p>
           </div>
         </div>
@@ -741,7 +741,7 @@
         layoutChoose.textContent = "Change";
       } else {
         layoutName.textContent = "No output template";
-        layoutMeta.textContent = "The note follows the headings and order of this file.";
+        layoutMeta.textContent = "The note follows this file's headings, order, and writing style.";
         layoutChoose.textContent = "Choose file";
       }
       layoutRemove.hidden = !outputLayout;
