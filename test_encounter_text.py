@@ -40,6 +40,7 @@ from note_templates import (
     LAYOUT_END,
     LAYOUT_RULES,
     LAYOUT_START,
+    LAYOUT_STYLE_EXCEPTION,
     NEUTRAL_RULES,
     NEUTRAL_TASK,
     TEMPLATES,
@@ -324,6 +325,36 @@ class CustomPromptTests(unittest.TestCase):
                 read_layout(data)
             self.assertEqual(str(raised.exception), message)
         self.assertEqual(read_layout(b"Summary\r\nPlan\r\n"), "Summary\nPlan")
+
+    def test_layout_size_limit_is_exact(self):
+        self.assertEqual(read_layout(b"H" * MAX_LAYOUT_BYTES), "H" * MAX_LAYOUT_BYTES)
+        with self.assertRaises(ValueError) as raised:
+            read_layout(b"H" * (MAX_LAYOUT_BYTES + 1))
+        self.assertEqual(str(raised.exception), encounter_text.LAYOUT_TOO_LARGE)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "example.txt"
+            path.write_bytes(b"H" * MAX_LAYOUT_BYTES)
+            self.assertEqual(len(read_layout_file(path)), MAX_LAYOUT_BYTES)
+
+    def test_typed_instructions_win_over_the_layout_style(self):
+        prompt = build_notes_prompt(NOTES, custom_text="Use bullet points.", layout="Summary\n- brief")
+        style, exception, fact_rule = (
+            prompt.index(LAYOUT_RULES[1]),
+            prompt.index(LAYOUT_STYLE_EXCEPTION),
+            prompt.index(LAYOUT_RULES[2]),
+        )
+        self.assertLess(prompt.index(CUSTOM_LABEL), style)
+        self.assertLess(style, exception)
+        self.assertLess(exception, fact_rule)
+        self.assertLess(prompt.index(LAYOUT_RULES[-1]), prompt.index(LAYOUT_START))
+        self.assertTrue(prompt.endswith(REMINDER + LAYOUT_REMINDER + encounter_text.CUSTOM_REMINDER))
+        self.assertNotIn("style", LAYOUT_REMINDER)
+
+    def test_layout_without_instructions_has_no_style_exception(self):
+        prompt = build_notes_prompt(NOTES, layout="Summary\n- brief")
+        self.assertIn(LAYOUT_RULES[1], prompt)
+        self.assertNotIn(LAYOUT_STYLE_EXCEPTION, prompt)
+        self.assertNotIn("instructions above", prompt)
 
     def test_read_layout_file(self):
         with tempfile.TemporaryDirectory() as tmp:

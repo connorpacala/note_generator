@@ -237,7 +237,7 @@ class CustomNoteTests(unittest.TestCase):
 
     def test_layout_errors_name_the_output_template_and_hold_no_text(self):
         cases = {
-            "big.txt": b"Heading\n" * 1000,
+            "big.txt": b"H" * (encounter_text.MAX_LAYOUT_BYTES + 1),
             "empty.txt": b"  \n",
             "doc.txt": b"%PDF-1.7 secret",
             "latin.txt": "secr\xe9t".encode("latin-1"),

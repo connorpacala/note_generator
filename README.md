@@ -127,7 +127,7 @@ Write the visit notes however you normally would: shorthand, abbreviations, and 
 
 What the app accepts:
 
-- One `.txt` file per visit, up to 64 KB. The model can read about 5,500 tokens of notes, roughly 3,000 words of clinical shorthand; longer notes are refused rather than cut.
+- One `.txt` file per visit, up to 64 KB. The model can read about 5,500 tokens of notes, roughly 3,000 words of clinical shorthand; longer notes are refused rather than cut. An output template takes room from the notes: with an 8 KB template, about 3,000 tokens of notes fit.
 - UTF-8, or UTF-16 with a byte order mark. Files in older encodings (Windows-1252, Mac Roman) are refused rather than guessed at, because a wrong guess could change a character in a dose. Re-save them as UTF-8.
 - A file name ending in `.txt`. Not a PDF, RTF, or Word file renamed to `.txt`.
 
@@ -237,7 +237,7 @@ The app does not check that the template matches the visit. Choosing **Initial e
 In the window, open **Customize this note (optional)**:
 
 - **Your instructions** (up to 1,500 characters) replace the template's task and headings, for example "Write a brief progress note with Summary and Plan sections."
-- **Output template (.txt)**, up to 4 KB, is a blank layout of your clinic's headings. The note follows its headings and order. Use headings only, not a completed note: the model is told that anything in the layout is an example, but a filled-in note could still put another patient's details into this one.
+- **Output template (.txt)**, up to 8 KB, is a blank layout of your clinic's headings or an example note. The note follows its headings and order, and its writing style: tone, sentence length, and whether it uses full sentences, short phrases, or lists. To match a style closely, use a completed example note with every patient detail removed or made up. The model is told that every fact in the template is an example and that all facts come from the visit notes, but a real patient's details in the file could still end up in another patient's note. If your instructions ask for a different style, such as bullet points, your instructions win.
 
 Either one replaces the template's task and headings. The safety rules stay: use only the notes, invent nothing, copy doses exactly, no diagnoses or risk level the notes don't state, no signature. Neither is saved when the app closes.
 
@@ -279,7 +279,7 @@ Text in the notes that the model would read as its own control markers, such as 
 | Could not save the note to that file | The `-o` path's folder is missing or not writable. The draft was printed above; save it somewhere else. |
 | The local model returned an empty note | Run the command again. If it repeats, check the model file. |
 | Unknown note template | Use `--template followup` or `--template initial`. |
-| stopped before the note was finished | The note reached the app's length limit of 2,048 tokens, about 1,500 words. Run it again. If it repeats, remove text from the notes that does not belong in the note. |
+| stopped before the note was finished | The note reached the app's length limit of 2,048 tokens, about 1,500 words. Run it again. If it repeats, remove text from the notes that does not belong in the note, or use a shorter example note as the output template. |
 | The local engine stopped while drafting the note | The engine exited. The text after "It reported" is its own message. If it mentions memory, close other apps or use the smaller model. |
 | The notes are too long | The notes, output template and instructions together would not fit in the model's context window, so the start of the prompt would be dropped. Shorten one of them. |
 | could not draft the note. The engine reported: ... | The engine failed while writing the note. The text after "The engine reported" is its own error. If it mentions memory, use the smaller model. |
